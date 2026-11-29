@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "packageName": "tw.luma.camera",
-  "versionName": "0.8.1",
-  "versionCode": 63,
+  "versionName": "0.8.2",
+  "versionCode": 64,
   "minSdk": 29,
   "channel": "personal-fuji",
   "bundledFujiCount": 10,
-  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.1/Grain-0.8.1-personal-fuji.apk",
-  "apkSize": 15382936,
-  "apkSha256": "af650ebde00aab26ec2e8ea97abd69dacff4366da3f105d2631ec23ec000c76d",
+  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.2/Grain-0.8.2-personal-fuji.apk",
+  "apkSize": 15399320,
+  "apkSha256": "71eeb17a13ad67cef0b1f4c0b5d85678d7d2d68eba52fa6188fe332550ceff43",
   "signingCertificateSha256": "e6c756c9525fbdad8035a1beb79eed96eb53243e9b537e3be94ab46c0c1217c8",
-  "notes": "- 「影片轉檔」改用檔案選擇器，可選 .mov、.mkv、.webm、.avi 等格式，不再列出 MP4。\n- 在相簿點開影片會直接開始播放。"
+  "notes": "- 修正影片轉檔失敗（ERROR_CODE_ENCODER_INIT_FAILED）：8K、4K 60fps、慢動作這類手機編碼器吃不下的規格，會自動改成 4K 或 1080p、30fps 再轉一次，不會直接失敗。\n- 原本就能轉的影片維持原本的解析度和幀率。"
 }
