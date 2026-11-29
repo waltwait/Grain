@@ -9,6 +9,8 @@ import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.SingleColorLut
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -50,10 +52,38 @@ internal object VideoConverter {
         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
     }
 
-    /** Writes [source] to [output]; an H.264 + AAC clip without a filter is only repackaged, which takes seconds. */
+    /**
+     * Writes [source] to [output]; an H.264 + AAC clip without a filter is only repackaged, which takes seconds. A clip
+     * the phone's H.264 encoder will not take at its own size and frame rate is tried again at 4K, then 1080p, at 30 fps.
+     */
     suspend fun convert(context: Context, source: Uri, hasAudio: Boolean, filter: FilterSettings, output: File, progress: (Float) -> Unit) {
-        val effects: List<Effect> = if (filter.isNoOp) emptyList()
-            else withContext(Dispatchers.Default) { listOf(SingleColorLut.createFromCube(FilterCube.argb(filter))) }
+        val film = if (filter.isNoOp) null else withContext(Dispatchers.Default) { SingleColorLut.createFromCube(FilterCube.argb(filter)) }
+        val shortSide = withContext(Dispatchers.IO) { shortSide(context, source) }
+        val fits = listOf<VideoFit?>(null) + VideoFit.fallbacks(shortSide)
+        for ((attempt, fit) in fits.withIndex()) {
+            val effects = listOfNotNull<Effect>(fit?.let { FrameDropEffect.createDefaultFrameDropEffect(it.frameRate) },
+                fit?.shortSide?.let { Presentation.createForShortSide(it) }, film)
+            try { export(context, source, hasAudio, effects, output, progress); return }
+            catch (refused: EncoderRefused) {
+                output.delete()
+                if (attempt == fits.lastIndex) throw IllegalStateException("這支影片的規格超過手機能轉的範圍（${refused.code}）", refused.cause)
+            }
+        }
+    }
+
+    /** The clip's shorter side in pixels, or 0 when it cannot be read. */
+    private fun shortSide(context: Context, source: Uri): Int = runCatching {
+        MediaMetadataRetriever().use { retriever ->
+            retriever.setDataSource(context, source)
+            minOf(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0,
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0)
+        }
+    }.getOrDefault(0)
+
+    /** The encoder would not take this output format; a smaller one may get through. */
+    private class EncoderRefused(val code: String, cause: ExportException) : Exception(code, cause)
+
+    private suspend fun export(context: Context, source: Uri, hasAudio: Boolean, effects: List<Effect>, output: File, progress: (Float) -> Unit) {
         val item = EditedMediaItem.Builder(MediaItem.fromUri(source)).setEffects(Effects(emptyList(), effects)).build()
         val tracks = if (hasAudio) setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO) else setOf(C.TRACK_TYPE_VIDEO)
         // This H.264 is 8-bit SDR, so iPhone HDR is tone-mapped first and the film then sees SDR colours, as photos do.
@@ -68,7 +98,8 @@ internal object VideoConverter {
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) { done.complete(Unit) }
                     override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                        done.completeExceptionally(IllegalStateException("影片無法轉檔（${exportException.errorCodeName}）", exportException))
+                        done.completeExceptionally(if (VideoFit.retries(exportException.errorCode)) EncoderRefused(exportException.errorCodeName, exportException)
+                            else IllegalStateException("影片無法轉檔（${exportException.errorCodeName}）", exportException))
                     }
                 }).build()
             transformer.start(composition, output.absolutePath)
