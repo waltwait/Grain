@@ -71,6 +71,12 @@ class VideoEditorViewModel(application: Application) : AndroidViewModel(applicat
     private val _state = MutableStateFlow(VideoEditorUiState())
     val state = _state.asStateFlow()
 
+    init {
+        // Nothing is converting yet, so anything here is a half-written clip left when the app was killed mid-conversion.
+        // Done before any save can start, so it never removes a clip being written.
+        cache.listFiles()?.forEach { it.delete() }
+    }
+
     fun setLuts(next: List<LutEntry>) {
         entries = next
         if (next.isEmpty() || _state.value.saving) return

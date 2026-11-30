@@ -59,10 +59,12 @@ internal object VideoConverter {
     suspend fun convert(context: Context, source: Uri, hasAudio: Boolean, filter: FilterSettings, output: File, progress: (Float) -> Unit) {
         val film = if (filter.isNoOp) null else withContext(Dispatchers.Default) { SingleColorLut.createFromCube(FilterCube.argb(filter)) }
         val shortSide = withContext(Dispatchers.IO) { shortSide(context, source) }
-        val fits = listOf<VideoFit?>(null) + VideoFit.fallbacks(shortSide)
+        val fits = VideoFit.attempts(shortSide)
         for ((attempt, fit) in fits.withIndex()) {
-            val effects = listOfNotNull<Effect>(fit?.let { FrameDropEffect.createDefaultFrameDropEffect(it.frameRate) },
-                fit?.shortSide?.let { Presentation.createForShortSide(it) }, film)
+            // Scaling comes first: it folds into the shader that reads the decoded frame, so every later step, and the
+            // frame dropper's two full-size copies, work on the small picture rather than an 8K one.
+            val effects = listOfNotNull<Effect>(fit?.shortSide?.let { Presentation.createForShortSide(it) },
+                fit?.let { FrameDropEffect.createDefaultFrameDropEffect(it.frameRate) }, film)
             try { export(context, source, hasAudio, effects, output, progress); return }
             catch (refused: EncoderRefused) {
                 output.delete()
