@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "packageName": "tw.luma.camera",
-  "versionName": "0.8.2",
-  "versionCode": 64,
+  "versionName": "0.8.3",
+  "versionCode": 65,
   "minSdk": 29,
   "channel": "personal-fuji",
   "bundledFujiCount": 10,
-  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.2/Grain-0.8.2-personal-fuji.apk",
+  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.3/Grain-0.8.3-personal-fuji.apk",
   "apkSize": 15399320,
-  "apkSha256": "71eeb17a13ad67cef0b1f4c0b5d85678d7d2d68eba52fa6188fe332550ceff43",
+  "apkSha256": "d39ae30ab5c81216f5407a062bd820cfe7c6e5f06ac654cece68ebc263631477",
   "signingCertificateSha256": "e6c756c9525fbdad8035a1beb79eed96eb53243e9b537e3be94ab46c0c1217c8",
-  "notes": "- 修正影片轉檔失敗（ERROR_CODE_ENCODER_INIT_FAILED）：8K、4K 60fps、慢動作這類手機編碼器吃不下的規格，會自動改成 4K 或 1080p、30fps 再轉一次，不會直接失敗。\n- 原本就能轉的影片維持原本的解析度和幀率。"
+  "notes": "- 修正 8K 這類大影片轉檔時手機變得很卡、App 閃退：先把畫面縮小再降幀，不再拿原尺寸的畫面在 GPU 裡反覆複製；超過 4K 的影片直接轉 4K，不先白跑一次原尺寸。\n- 轉檔中途閃退留下的暫存檔，下次打開編輯時會自動清掉，不再佔手機空間。"
 }
