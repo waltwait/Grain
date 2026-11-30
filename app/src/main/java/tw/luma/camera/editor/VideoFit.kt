@@ -11,13 +11,22 @@ import androidx.media3.transformer.ExportException
 internal data class VideoFit(val shortSide: Int?, val frameRate: Float) {
     companion object {
         private const val FRAME_RATE = 30f
+        /** Phone H.264 encoders stop at 4K, so a larger clip goes straight to the fallbacks. */
+        private const val ENCODER_SHORT_SIDE = 2160
+
+        /**
+         * Every output to try, in order: null is the clip as it is. A clip beyond 4K skips that attempt, which only
+         * spends a full-size pass on the GPU before the encoder refuses it.
+         */
+        fun attempts(shortSide: Int): List<VideoFit?> =
+            (if (shortSide > ENCODER_SHORT_SIDE) emptyList<VideoFit?>() else listOf<VideoFit?>(null)) + fallbacks(shortSide)
 
         /**
          * What to try after the clip's own format is refused: 4K, then 1080p, both at 30 fps, never scaling a clip up.
          * [shortSide] is the clip's shorter side in pixels, or 0 when it could not be read.
          */
-        fun fallbacks(shortSide: Int): List<VideoFit> = listOf(2160, 1080).map { side ->
-            VideoFit(side.takeIf { shortSide <= 0 && side < 2160 || shortSide > side }, FRAME_RATE)
+        fun fallbacks(shortSide: Int): List<VideoFit> = listOf(ENCODER_SHORT_SIDE, 1080).map { side ->
+            VideoFit(side.takeIf { shortSide <= 0 && side < ENCODER_SHORT_SIDE || shortSide > side }, FRAME_RATE)
         }.distinct()
 
         /** Refusals a smaller output can get past; any other failure ends the conversion. */
