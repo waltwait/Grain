@@ -101,7 +101,7 @@ private fun PhotoPreview(state: PhotoEditorUiState, model: PhotoEditorViewModel,
             contentDescription = "照片濾鏡預覽"
             stateDescription = if (state.selection.comparing) "原圖" else "濾鏡預覽"
         }, onRelease = { it.releasePreview() }, update = {
-            state.bitmap?.let { bitmap -> it.submit(bitmap, state.selection.previewSettings, state.selection.revision) }
+            state.bitmap?.let { bitmap -> it.submit(bitmap, state.selection.previewSettings, state.selection.revision, state.linear) }
         })
     DisposableEffect(view, lifecycle) {
         val surface = view

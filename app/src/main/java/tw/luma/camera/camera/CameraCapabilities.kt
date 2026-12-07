@@ -64,10 +64,7 @@ data class CameraCapabilities(
                 val combined = calibration?.let { ColorMatrix.multiply(it.values(), c) } ?: c
                 return combined.takeIf { ColorMatrix.inverse(it) != null }
             }
-            fun illuminant(value: Int?): Int? = when (value) {
-                1, 20 -> 5500; 3, 24 -> 3200; 17 -> 2856; 18 -> 4874; 19 -> 6774
-                21 -> 6500; 22 -> 7500; 23 -> 5000; else -> null
-            }
+            fun illuminant(value: Int?): Int? = Illuminants.kelvin(value)
             val first = nativeTransform(get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1), get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1))
             val second = nativeTransform(get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2), get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2))
             val calibration = first?.let { SensorColorCalibration(it, illuminant(get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)),

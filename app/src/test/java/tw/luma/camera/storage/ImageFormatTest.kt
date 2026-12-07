@@ -24,4 +24,9 @@ class ImageFormatTest {
         assertEquals("image/png", ImageFormat.mimeType("image/png"))
         assertEquals("image/heif", ImageFormat.mimeType("image/heif"))
     }
+
+    @Test fun dngKeepsItsTypeAndExtension() {
+        assertEquals("dng", ImageFormat.extension("image/x-adobe-dng"))
+        assertEquals("image/x-adobe-dng", ImageFormat.mimeType("image/x-adobe-dng"))
+    }
 }

@@ -11,6 +11,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import tw.luma.camera.gl.FilterSettings
 import tw.luma.camera.gl.LutRenderer
+import tw.luma.camera.raw.LinearPixels
 
 /** A Compose-hosted GPU surface. Decode/upload once; settings changes render only the latest request. */
 // Compose supplies these callbacks directly; this surface is never inflated from XML.
@@ -20,7 +21,7 @@ internal class PhotoPreviewView(
     private val presented: (Bitmap, Long) -> Unit,
     private val failed: (Long) -> Unit,
 ) : GLSurfaceView(context) {
-    private data class Frame(val bitmap: Bitmap, val settings: FilterSettings, val revision: Long)
+    private data class Frame(val bitmap: Bitmap, val settings: FilterSettings, val revision: Long, val linear: LinearPixels?)
     @Volatile private var frame: Frame? = null
     @Volatile private var released = false
 
@@ -33,10 +34,12 @@ internal class PhotoPreviewView(
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun submit(bitmap: Bitmap, settings: FilterSettings, revision: Long) {
+    /** With [linear] (a Grain DNG) the film is laid over that light; [bitmap] is then the same picture without film. */
+    fun submit(bitmap: Bitmap, settings: FilterSettings, revision: Long, linear: LinearPixels? = null) {
         val previous = frame
-        if (released || (previous?.bitmap === bitmap && previous.settings == settings && previous.revision == revision)) return
-        frame = Frame(bitmap, settings, revision)
+        if (released || (previous?.bitmap === bitmap && previous.settings == settings && previous.revision == revision &&
+                previous.linear === linear)) return
+        frame = Frame(bitmap, settings, revision, linear)
         requestRender()
     }
 
@@ -45,7 +48,8 @@ internal class PhotoPreviewView(
     private inner class PhotoRenderer : Renderer {
         private var renderer: LutRenderer? = null
         private var image = 0
-        private var uploaded: Bitmap? = null
+        /** The Bitmap or LinearPixels the texture holds. */
+        private var uploaded: Any? = null
         private var width = 0
         private var height = 0
         // Bitmap row zero is its top; window surfaces use a bottom-left origin.
@@ -76,14 +80,18 @@ internal class PhotoPreviewView(
             val lutRenderer = renderer ?: run { notifyError(snapshot.revision); return }
             if (width <= 0 || height <= 0) return
             try {
-                if (uploaded !== snapshot.bitmap) {
+                val linear = snapshot.linear
+                val content: Any = linear ?: snapshot.bitmap
+                if (uploaded !== content) {
                     GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
                     GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, image)
-                    GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, snapshot.bitmap, 0)
-                    uploaded = snapshot.bitmap
+                    if (linear == null) GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, snapshot.bitmap, 0)
+                    else GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, linear.width, linear.height, 0,
+                        GLES30.GL_RGBA, GLES30.GL_FLOAT, linear.rgba.duplicate().rewind())
+                    uploaded = content
                 }
                 val rect = PhotoPreviewGeometry.fit(width, height, snapshot.bitmap.width, snapshot.bitmap.height)
-                lutRenderer.draw(image, rect.width, rect.height, snapshot.settings, transform, rect.x, rect.y)
+                lutRenderer.draw(image, rect.width, rect.height, snapshot.settings, transform, rect.x, rect.y, linear = linear != null)
                 post { if (!released) presented(snapshot.bitmap, snapshot.revision) }
             } catch (_: Exception) { notifyError(snapshot.revision) }
         }

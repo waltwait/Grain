@@ -49,4 +49,19 @@ class EditPairingTest {
     @Test fun anOutputWhoseOriginalIsMissingHasNone() {
         assertEquals(listOf(EditPair(EditRow(8, "GRAIN_EDIT_x-2.jpg"), null)), EditPairing.pair(listOf(EditRow(8, "GRAIN_EDIT_x-2.jpg"))))
     }
+
+    @Test fun rawOriginalsHangOnTheirPhotoAndJpgOriginalsStay() {
+        val a = EditRow(10, "GRAIN_a.jpg")
+        val aRaw = EditRow(11, "GRAIN_a_original.dng")
+        val b = EditRow(12, "GRAIN_b.jpg")
+        val bOriginal = EditRow(13, "GRAIN_b_original.jpg")
+        assertEquals(listOf(EditPair(a, aRaw), EditPair(b, null), EditPair(bOriginal, null)),
+            EditPairing.attachRawOriginals(listOf(a, aRaw, b, bOriginal)))
+    }
+
+    @Test fun aRawOriginalWhosePhotoIsGoneIsStillListed() {
+        val lone = EditRow(20, "GRAIN_c_original.dng")
+        val kept = EditRow(21, "GRAIN_d.dng")
+        assertEquals(listOf(EditPair(lone, null), EditPair(kept, null)), EditPairing.attachRawOriginals(listOf(lone, kept)))
+    }
 }

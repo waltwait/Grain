@@ -13,6 +13,8 @@ import tw.luma.camera.camera.FrameAspect
 import tw.luma.camera.gl.FilterSettings
 import tw.luma.camera.gl.LutRenderer
 import tw.luma.camera.performance.grainTrace
+import tw.luma.camera.raw.RawDevelop
+import tw.luma.camera.raw.RawOptions
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -33,9 +35,12 @@ object PhotoStorage {
      * An edit target is never saved without its original unless an earlier call for the same photo already wrote it, which the
      * caller says by passing [saveOriginal] = false together with a [time] it has used before. An [aspect] cuts the
      * edited photo from the middle of the upright source, as iOS does; the original keeps the whole frame.
+     * With [raw], [source] is a Grain DNG: the photo is developed from it and the original is the DNG itself.
      */
     fun processAndSave(context: Context, source: File, filter: FilterSettings, target: SaveTarget,
-        saveOriginal: Boolean = target.alwaysSaveOriginal, time: String = timeStamp(), index: Int = 1, aspect: FrameAspect? = null): Uri {
+        saveOriginal: Boolean = target.alwaysSaveOriginal, time: String = timeStamp(), index: Int = 1, aspect: FrameAspect? = null,
+        raw: RawOptions? = null): Uri {
+        if (raw != null) return saveRaw(context, source, filter, target, saveOriginal, time, index, aspect, raw)
         val exif = ExifInterface(source)
         val options = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
@@ -67,30 +72,60 @@ object PhotoStorage {
                 oriented = cut
             }
             filtered = grainTrace("Grain.photo.filter") { LutRenderer.apply(oriented, filter) }
-            grainTrace("Grain.photo.jpeg") { encoded.outputStream().use { check(filtered.compress(Bitmap.CompressFormat.JPEG, 95, it)) { "照片編碼失敗" } } }
-            ExifInterface(encoded).apply {
-                for (tag in exifTags) exif.getAttribute(tag)?.let { setAttribute(tag, it) }
-                setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
-                setAttribute(ExifInterface.TAG_COLOR_SPACE, "1")
-                setAttribute(ExifInterface.TAG_SOFTWARE, "Grain")
-                setAttribute(ExifInterface.TAG_USER_COMMENT, "LUT=${tw.luma.camera.gallery.FilmIndex.encodeTitle(filter.lut?.title ?: "Original")}; strength=${filter.strength}; input=${filter.encoding.name}; imageEV=${filter.brightnessEv}")
-                saveAttributes()
-            }
-            // Publish the pair only after both files have been written successfully.
-            val pending = mutableListOf<Uri>()
-            try {
-                val finalUri = writePending(context, encoded, PhotoNames.edited(target, time, index), target.relativePath, "image/jpeg").also { pending += it }
-                if (saveOriginal) pending += writePending(context, source,
-                    PhotoNames.original(target, time, ImageFormat.extension(sourceType)), target.relativePath, ImageFormat.mimeType(sourceType))
-                for (uri in pending) context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-                return finalUri
-            } catch (e: Throwable) { pending.forEach { runCatching { context.contentResolver.delete(it, null, null) } }; throw e }
+            writeJpeg(filtered, encoded, exif, PhotoComment.jpeg(filter))
+            return publish(context, encoded, target, time, index, if (saveOriginal) source else null, ImageFormat.mimeType(sourceType))
         } finally {
             encoded.delete()
             if (filtered != null && filtered !== oriented && filtered !== decoded) filtered.recycle()
             if (oriented != null && oriented !== decoded) oriented.recycle()
             if (!decoded.isRecycled) decoded.recycle()
         }
+    }
+
+    private fun saveRaw(context: Context, source: File, filter: FilterSettings, target: SaveTarget, saveOriginal: Boolean,
+        time: String, index: Int, aspect: FrameAspect?, raw: RawOptions): Uri {
+        val developed = grainTrace("Grain.raw.develop") { RawDevelop.render(source, filter, aspect, raw) }
+        val encoded = File.createTempFile("luma-output-", ".jpg", context.cacheDir)
+        try {
+            writeJpeg(developed.bitmap, encoded, ExifInterface(source), PhotoComment.raw(filter, developed.kelvin, raw.tint, developed.denoise))
+            return publish(context, encoded, target, time, index, if (saveOriginal) source else null, ImageFormat.DNG)
+        } finally {
+            encoded.delete()
+            developed.bitmap.recycle()
+        }
+    }
+
+    /** JPEG 95, upright, with the source's capture EXIF and how Grain made it. */
+    private fun writeJpeg(bitmap: Bitmap, encoded: File, exif: ExifInterface, comment: String) {
+        grainTrace("Grain.photo.jpeg") { encoded.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) { "照片編碼失敗" } } }
+        ExifInterface(encoded).apply {
+            for (tag in exifTags) exif.getAttribute(tag)?.let { setAttribute(tag, it) }
+            setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            setAttribute(ExifInterface.TAG_COLOR_SPACE, "1")
+            setAttribute(ExifInterface.TAG_SOFTWARE, "Grain")
+            setAttribute(ExifInterface.TAG_USER_COMMENT, comment)
+            saveAttributes()
+        }
+    }
+
+    /** Publishes the photo and its [original] only after both files have been written successfully; a failure leaves neither. */
+    private fun publish(context: Context, encoded: File, target: SaveTarget, time: String, index: Int, original: File?, originalType: String): Uri {
+        val pending = mutableListOf<Uri>()
+        try {
+            val finalUri = writePending(context, encoded, PhotoNames.edited(target, time, index), target.relativePath, "image/jpeg").also { pending += it }
+            if (original != null) pending += writePending(context, original,
+                PhotoNames.original(target, time, ImageFormat.extension(originalType)), target.relativePath, originalType)
+            for (uri in pending) context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            return finalUri
+        } catch (e: Throwable) { pending.forEach { runCatching { context.contentResolver.delete(it, null, null) } }; throw e }
+    }
+
+    /** A RAW photo that could not be developed, kept in the camera album under the plain photo name so it is never lost. */
+    fun publishOrphanDng(context: Context, dng: File, time: String): Uri {
+        val uri = writePending(context, dng, PhotoNames.rawOnly(time), SaveTarget.CAMERA.relativePath, ImageFormat.DNG)
+        try { context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null) }
+        catch (e: Throwable) { runCatching { context.contentResolver.delete(uri, null, null) }; throw e }
+        return uri
     }
 
     /** The Uri of an already published photo with exactly this name, so a repeated job can adopt it instead of rendering it twice. */

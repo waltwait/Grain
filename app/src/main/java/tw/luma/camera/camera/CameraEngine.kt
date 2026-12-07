@@ -3,6 +3,7 @@ package tw.luma.camera.camera
 import android.content.Context
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.provider.MediaStore
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraMetadata
@@ -51,6 +52,7 @@ import androidx.lifecycle.LifecycleOwner
 import tw.luma.camera.gl.LutSurfaceProcessor
 import tw.luma.camera.gl.SkinArea
 import java.io.File
+import kotlin.math.roundToInt
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
@@ -69,6 +71,8 @@ class CameraEngine(
     private val onDualLenses: (String) -> Unit = {},
     /** The phone listed the pair but could not run it. */
     private val onDualFailed: () -> Unit = {},
+    /** Whether the bound camera writes RAW photos; false whenever a binding has no RAW. */
+    private val onRawSupport: (Boolean) -> Unit = {},
 ) : AutoCloseable {
     private val main = ContextCompat.getMainExecutor(context)
     private val delays = android.os.Handler(android.os.Looper.getMainLooper())
@@ -109,8 +113,10 @@ class CameraEngine(
      * [landscape] is the viewfinder's on-screen shape; the frame and every output are cropped to [aspect] in it.
      * With [dual] a video records the back and front cameras together where the phone allows it: the [front] one is
      * the big picture or the small one in the corner, and the film is laid over both at once.
+     * With [raw] a photo on its own camera is a DNG, where the camera can write one.
      */
-    fun bind(front: Boolean, video: Boolean = false, aspect: FrameAspect = FrameAspect.PHOTO_DEFAULT, landscape: Boolean = false, dual: Boolean = false) {
+    fun bind(front: Boolean, video: Boolean = false, aspect: FrameAspect = FrameAspect.PHOTO_DEFAULT, landscape: Boolean = false, dual: Boolean = false,
+        raw: Boolean = false) {
         focusSequence++
         val token = ++generation
         camera = null
@@ -127,6 +133,7 @@ class CameraEngine(
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             if (!closed && token == generation) {
+                var rawBound = false
                 runCatching {
                     val p = future.get(); provider = p; p.unbindAll()
                     val selector = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
@@ -163,10 +170,16 @@ class CameraEngine(
                         val capture = VideoCapture.withOutput(recorder).also { it.targetRotation = captureRotation }
                         videoCapture = capture; imageCapture = null; group.addUseCase(capture)
                     } else {
-                        val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(
+                        rawBound = raw && runCatching {
+                            ImageCapture.OUTPUT_FORMAT_RAW_JPEG in ImageCapture.getImageCaptureCapabilities(p.getCameraInfo(selector)).supportedOutputFormats
+                        }.getOrDefault(false)
+                        val builder = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setTargetRotation(captureRotation)
+                        // CameraX 1.6 refuses RAW alone beside a CameraEffect (the film preview) but takes RAW with a JPEG;
+                        // the JPEG is thrown away. RAW is the sensor's full size, so it gets no resolution selector.
+                        if (rawBound) builder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+                        else builder.setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(
                             android.util.Size(4000, 3000), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
-                        .setTargetRotation(captureRotation).build()
+                        val capture = builder.build()
                         imageCapture = capture; videoCapture = null; group.addUseCase(capture)
                     }
                     val (width, height) = aspect.screenShape(landscape)
@@ -186,6 +199,7 @@ class CameraEngine(
                             p.unbindAll(); dualMainId = null; onDualFailed(); return@runCatching
                         }
                     }
+                    onRawSupport(rawBound)
                     val dualBound = together != null
                     if (dualBound) {
                         watchDual(token)
@@ -203,7 +217,11 @@ class CameraEngine(
                         val crop = info.cropRect.takeUnless { it.isEmpty }
                         "${minOf(crop?.width() ?: info.resolution.width, crop?.height() ?: info.resolution.height)}p"
                     } ?: "HD")
-                }.onFailure { onError(it.message ?: "相機啟動失敗") }
+                }.onFailure {
+                    // A camera that will not take RAW beside the preview still takes photos.
+                    if (rawBound) bind(front, video, aspect, landscape, dual, raw = false)
+                    else { onRawSupport(false); onError(it.message ?: "相機啟動失敗") }
+                }
             }
         }, main)
     }
@@ -419,16 +437,57 @@ class CameraEngine(
 
     fun stopVideo() { recording?.stop() }
 
-    fun capture(file: File, executor: Executor, callback: (Result<ActualCapture>) -> Unit) {
-        if (photoFromFrame) { captureFrame(file, executor, callback); return }
+    /** [raw] asks for a DNG in [file]; otherwise [file] gets the JPEG, also from a camera bound for RAW. */
+    fun capture(file: File, executor: Executor, raw: Boolean = false, callback: (Result<ActualCapture>) -> Unit) {
+        if (photoFromFrame) {
+            if (raw) callback(Result.failure(IllegalStateException("RAW 尚未就緒，請再拍一次"))) else captureFrame(file, executor, callback)
+            return
+        }
         val capture = imageCapture
         if (capture == null || closed) { callback(Result.failure(IllegalStateException("相機尚未就緒"))); return }
         if (applying || waitingForWhiteBalance) { callback(Result.failure(IllegalStateException("拍攝參數正在套用，請稍後再拍"))); return }
         capture.targetRotation = captureRotation
-        capture.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), executor, object : ImageCapture.OnImageSavedCallback {
+        val output = ImageCapture.OutputFileOptions.Builder(file).build()
+        if (capture.outputFormat == ImageCapture.OUTPUT_FORMAT_RAW_JPEG) {
+            // Bound for RAW, CameraX writes a DNG and a JPEG together and reports each file as it is written. The one
+            // not asked for goes to the cache and is deleted: the JPEG for a RAW photo, the DNG for a zoomed one.
+            val spare = runCatching { File.createTempFile("capture-", if (raw) ".jpg" else ".dng", context.cacheDir) }
+                .getOrElse { callback(Result.failure(it)); return }
+            val (dng, jpeg) = if (raw) file to spare else spare to file
+            val pair = PairedCapture(if (raw) android.graphics.ImageFormat.RAW_SENSOR else android.graphics.ImageFormat.JPEG)
+            capture.takePicture(ImageCapture.OutputFileOptions.Builder(dng).build(), ImageCapture.OutputFileOptions.Builder(jpeg).build(), executor,
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        if (pair.saved(result.imageFormat)) callback(Result.success(latest)) else spare.delete()
+                    }
+                    override fun onError(exception: ImageCaptureException) {
+                        spare.delete()
+                        if (pair.failed()) callback(Result.failure(exception))
+                    }
+                })
+            return
+        }
+        if (raw) { callback(Result.failure(IllegalStateException("RAW 尚未就緒，請再拍一次"))); return }
+        capture.takePicture(output, executor, object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) { callback(Result.success(latest)) }
             override fun onError(exception: ImageCaptureException) { callback(Result.failure(exception)) }
         })
+    }
+
+    /** The viewfinder's next frame before the film, at most 256 px on its long side, on the main thread; null if none comes. */
+    fun previewFrame(deliver: (Bitmap?) -> Unit) {
+        if (closed) { deliver(null); return }
+        processor.capture { result ->
+            val frame = result.getOrNull()
+            val small = frame?.let {
+                runCatching {
+                    val scale = minOf(1f, 256f / maxOf(it.width, it.height))
+                    Bitmap.createScaledBitmap(it, maxOf(1, (it.width * scale).roundToInt()), maxOf(1, (it.height * scale).roundToInt()), true)
+                }.getOrNull()
+            }
+            if (frame != null && small !== frame) frame.recycle()
+            main.execute { deliver(small) }
+        }
     }
 
     /**

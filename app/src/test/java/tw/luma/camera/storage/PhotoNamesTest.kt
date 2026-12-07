@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhotoNamesTest {
+    @Test fun aRawOriginalNamesItsPhoto() {
+        assertEquals("GRAIN_20261208_101500_123.jpg", PhotoNames.photoOfRawOriginal("GRAIN_20261208_101500_123_original.dng"))
+        assertEquals("GRAIN_EDIT_20261208_101500_123.jpg", PhotoNames.photoOfRawOriginal("GRAIN_EDIT_20261208_101500_123_original.dng"))
+        assertNull(PhotoNames.photoOfRawOriginal("GRAIN_20261208_101500_123.dng"))
+        assertNull(PhotoNames.photoOfRawOriginal("GRAIN_20261208_101500_123_original.jpg"))
+    }
+
     private val time = "20261004_201530_123"
 
     @Test fun editedAndOriginalNamesUseTheTargetPrefix() {
@@ -60,5 +67,20 @@ class PhotoNamesTest {
 
     @Test fun aRenamedDuplicateStillDoesNotFindAnOriginal() {
         assertEquals("GRAIN_EDIT_x (1)_original", PhotoNames.originalBase("GRAIN_EDIT_x (1).jpg"))
+    }
+
+    @Test fun rawNames() {
+        assertEquals("GRAIN_20261207_101010_000.dng", PhotoNames.rawOnly("20261207_101010_000"))
+        assertEquals("GRAIN_x_original.dng", PhotoNames.rawOriginalName("GRAIN_x-2.jpg"))
+        assertEquals("GRAIN_x_original.dng", PhotoNames.rawOriginalName("GRAIN_x.jpg"))
+        assertNull(PhotoNames.rawOriginalName("GRAIN_x.dng"))
+        assertNull(PhotoNames.rawOriginalName("GRAIN_x_original.jpg"))
+        assertFalse(PhotoNames.isOriginal("GRAIN_x.dng"))
+        assertTrue(PhotoNames.isOriginal("GRAIN_x_original.dng"))
+    }
+
+    @Test fun grainRawIsADngGrainWrote() {
+        for (name in listOf("GRAIN_x_original.dng", "GRAIN_x.DNG", "GRAIN_EDIT_x_original.dng")) assertTrue(name, PhotoNames.isGrainRaw(name))
+        for (name in listOf("IMG_1234.dng", "GRAIN_x.jpg", "GRAIN_x_original.jpg")) assertFalse(name, PhotoNames.isGrainRaw(name))
     }
 }

@@ -334,7 +334,7 @@ private fun GalleryViewer(items: List<GalleryItem>, initialPage: Int, model: Gal
     LaunchedEffect(entries) { editor.setLuts(entries) }
     LaunchedEffect(editing, current.uri) {
         if (current.video) editing = false
-        else if (editing) editor.openForViewer(current.uri)
+        else if (editing) editor.openForViewer(current.editSource)
     }
     val goBack: () -> Unit = {
         if (!editState.saving) {
@@ -346,7 +346,7 @@ private fun GalleryViewer(items: List<GalleryItem>, initialPage: Int, model: Gal
         if (editing) savedTabs.SaveableStateProvider("editor") {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(top = 56.dp, bottom = 64.dp).testTag("photo-editor")) {
                 if (editState.isBatch) PhotoBatchControls(editState, editor, onSaved)
-                PhotoEditorBody(editState, editor, entries, { editor.openForViewer(current.uri) }, onSaved, Modifier.weight(1f).fillMaxWidth())
+                PhotoEditorBody(editState, editor, entries, { editor.openForViewer(current.editSource) }, onSaved, Modifier.weight(1f).fillMaxWidth())
             }
         } else savedTabs.SaveableStateProvider("photo") {
             HorizontalPager(state = pager, userScrollEnabled = !zoomed && !editState.saving,
@@ -387,7 +387,7 @@ private fun GalleryViewer(items: List<GalleryItem>, initialPage: Int, model: Gal
             Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .9f))))
                 .navigationBarsPadding().displayCutoutPadding().padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
                 PhotoEditTabs(editing, !editState.saving && !pager.isScrollInProgress, { next ->
-                    if (next) editor.openForViewer(current.uri)
+                    if (next) editor.openForViewer(current.editSource)
                     editing = next
                     controlsVisible = true
                 }, "viewer-photo-tab", "viewer-edit")

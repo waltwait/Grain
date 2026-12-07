@@ -37,5 +37,12 @@ enum class FrameAspect(val long: Int, val short: Int) {
         val VIDEO_DEFAULT = RATIO_16_9
 
         fun parse(saved: String?, fallback: FrameAspect): FrameAspect = entries.firstOrNull { it.name == saved } ?: fallback
+
+        /** The ratio a [width] × [height] photo was cut to, held either way; null without a size. */
+        fun closest(width: Int, height: Int): FrameAspect? {
+            if (width <= 0 || height <= 0) return null
+            val ratio = kotlin.math.ln(maxOf(width, height).toDouble() / minOf(width, height))
+            return entries.minBy { kotlin.math.abs(kotlin.math.ln(it.long.toDouble() / it.short) - ratio) }
+        }
     }
 }
