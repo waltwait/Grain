@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "packageName": "tw.luma.camera",
-  "versionName": "0.8.3",
-  "versionCode": 65,
+  "versionName": "0.8.4",
+  "versionCode": 66,
   "minSdk": 29,
   "channel": "personal-fuji",
   "bundledFujiCount": 10,
-  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.3/Grain-0.8.3-personal-fuji.apk",
-  "apkSize": 15399320,
-  "apkSha256": "d39ae30ab5c81216f5407a062bd820cfe7c6e5f06ac654cece68ebc263631477",
+  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.4/Grain-0.8.4-personal-fuji.apk",
+  "apkSize": 15448472,
+  "apkSha256": "481a89073e1a548420c96460c770f3fb4283276b37dc65e011a263f9145b033c",
   "signingCertificateSha256": "e6c756c9525fbdad8035a1beb79eed96eb53243e9b537e3be94ab46c0c1217c8",
-  "notes": "- 修正 8K 這類大影片轉檔時手機變得很卡、App 閃退：先把畫面縮小再降幀，不再拿原尺寸的畫面在 GPU 裡反覆複製；超過 4K 的影片直接轉 4K，不先白跑一次原尺寸。\n- 轉檔中途閃退留下的暫存檔，下次打開編輯時會自動清掉，不再佔手機空間。"
+  "notes": "- 新增 RAW：設定裡的「存原圖」可以選 RAW。拍下的 DNG 會在手機上顯影，套用拍照當下的底片、強度和白平衡；成品 JPG 旁留一份 `_original.dng`。\n- RAW 目前只在 1× 拍；變焦、前後同拍和錄影照常存 JPG，片名旁的 RAW 標記會跟著消失。\n- 顯影在背景依序進行，左下角的相簿縮圖會轉圈到顯影完；App 中途被關掉，下次打開會接著做。顯影一直失敗的照片會把 DNG 存進相簿，不會遺失。\n- 相簿的「看原圖」和編輯器可以直接打開 DNG，方向和比例與成品一致；在編輯器換濾鏡會從 DNG 重新顯影。\n- RAW 的曝光與色調還沒在灰卡下校正，和 JPG 成品可能略有差異。"
 }
