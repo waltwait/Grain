@@ -33,7 +33,8 @@ import tw.luma.camera.editor.AdjustTool
 
 /**
  * The 調整 tab: the chosen tool's name, gold value and 重設 over the camera's dial, and below it every tool in the
- * camera control strip's style. [label] gives each tool's current value as shown.
+ * camera control strip's style. [label] gives each tool's current value as shown, and [shortLabel] as the strip's
+ * narrow cells show it.
  */
 @Composable
 internal fun PhotoAdjustPanel(
@@ -41,6 +42,7 @@ internal fun PhotoAdjustPanel(
     selected: AdjustTool,
     value: Float,
     label: (AdjustTool) -> String,
+    shortLabel: (AdjustTool) -> String,
     range: AdjustRange,
     isDefault: Boolean,
     enabled: Boolean,
@@ -65,11 +67,11 @@ internal fun PhotoAdjustPanel(
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("adjust-tools"), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             tools.forEach { tool ->
                 val chosen = tool == selected
-                val shown = label(tool)
+                val shown = shortLabel(tool)
                 Surface(onClick = { onSelect(tool) }, enabled = enabled, shape = RoundedCornerShape(10.dp), color = Color.Transparent,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("adjust-tool-${tool.name.lowercase()}").semantics {
                         this.selected = chosen
-                        contentDescription = "${tool.title} $shown"
+                        contentDescription = "${tool.title} ${label(tool)}"
                     }) {
                     Column(Modifier.padding(horizontal = 2.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center) {

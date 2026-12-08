@@ -115,4 +115,15 @@ class AdjustToolsTest {
         assertEquals(RawOptions(tint = -3, denoise = 20), green.develop(RawOptions(tint = -3, denoise = 20)))
         assertEquals(50, green.develop(RawOptions(kelvin = 5200, tint = 45)).tint)
     }
+
+    @Test fun toolStripLabelsFitSixAcrossTheLandscapePanel() {
+        assertEquals("+0.3", AdjustTools.shortLabel(EXPOSURE, .3f))
+        assertEquals("-1.0", AdjustTools.shortLabel(EXPOSURE, -1f))
+        assertEquals("5250K", AdjustTools.shortLabel(WHITE_BALANCE, 5250f))
+        // Six cells in a 320 dp panel leave about 42 dp of text each: six characters.
+        for (photo in listOf(shot, null)) for (tool in AdjustTools.tools(photo)) {
+            val r = AdjustTools.range(tool, photo).range
+            for (v in listOf(r.start, r.endInclusive, -.3f)) assertTrue("$tool $v", AdjustTools.shortLabel(tool, v).length <= 6)
+        }
+    }
 }

@@ -186,6 +186,7 @@ private fun EditorAdjust(state: PhotoEditorUiState, model: PhotoEditorViewModel,
     val tool = tools.firstOrNull { it.name == chosenName } ?: tools.first()
     val adjustment = state.selection.adjustment
     PhotoAdjustPanel(tools, tool, AdjustTools.value(tool, adjustment, shot), { AdjustTools.label(it, AdjustTools.value(it, adjustment, shot)) },
+        { AdjustTools.shortLabel(it, AdjustTools.value(it, adjustment, shot)) },
         AdjustTools.range(tool, shot), AdjustTools.isDefault(tool, adjustment, shot), state.canEdit,
         { onChoose(it.name) }, { model.adjust(tool, it) }, { model.resetTool(tool) })
 }

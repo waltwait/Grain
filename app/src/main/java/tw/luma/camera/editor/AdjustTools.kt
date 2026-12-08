@@ -68,6 +68,10 @@ object AdjustTools {
         else -> value.roundToInt().let { if (it > 0) "+$it" else "$it" }
     }
 
+    /** [label] for the narrow tool strip, where the tool's name above it says the unit: exposure drops its "EV". */
+    fun shortLabel(tool: AdjustTool, value: Float): String =
+        if (tool == AdjustTool.EXPOSURE) "%+.1f".format(Locale.US, value) else label(tool, value)
+
     /** [value] clamped to the tool's range and snapped to its step; a value that is not a number changes nothing. */
     fun set(tool: AdjustTool, value: Float, a: Adjustment, shot: RawShot?): Adjustment {
         if (!value.isFinite()) return a

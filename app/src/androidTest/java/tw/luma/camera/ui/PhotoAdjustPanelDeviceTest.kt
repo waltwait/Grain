@@ -25,7 +25,7 @@ class PhotoAdjustPanelDeviceTest {
     private fun show(selected: AdjustTool = AdjustTool.WHITE_BALANCE, isDefault: Boolean = true, onSelect: (AdjustTool) -> Unit = {}) =
         compose.setContent {
             MaterialTheme {
-                PhotoAdjustPanel(AdjustTools.tools(shot), selected, 5100f, { "0" }, AdjustTools.range(selected, shot), isDefault, true,
+                PhotoAdjustPanel(AdjustTools.tools(shot), selected, 5100f, { "0" }, { "0" }, AdjustTools.range(selected, shot), isDefault, true,
                     onSelect, {}, {})
             }
         }
