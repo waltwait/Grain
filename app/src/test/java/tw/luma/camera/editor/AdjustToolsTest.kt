@@ -1,5 +1,6 @@
 package tw.luma.camera.editor
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.luma.camera.editor.AdjustTool.*
 import tw.luma.camera.gl.FilterSettings
+import tw.luma.camera.raw.DngColor
+import tw.luma.camera.raw.DngTestWriter
+import tw.luma.camera.raw.RawColor
 import tw.luma.camera.raw.RawOptions
 
 class AdjustToolsTest {
@@ -89,5 +93,26 @@ class AdjustToolsTest {
         assertEquals("0", AdjustTools.label(SHADOWS, 0f))
         assertEquals("-5", AdjustTools.label(SHADOWS, -5f))
         assertEquals("35", AdjustTools.label(DENOISE, 35f))
+    }
+
+    @Test fun whiteBalanceNudgeKeepsTheShotsGreen() {
+        // A shot under a greenish light: its neutral is off the temperature curve.
+        val color = DngColor(DngTestWriter.XYZ_D65_TO_SRGB, null, null, null, DngTestWriter.SRGB_TO_XYZ_D50, null, 21, null,
+            doubleArrayOf(0.8, 1.0, 0.7))
+        val asShot = RawColor.neutral(color, null, 0)
+        val shot = RawShot(RawColor.kelvinOf(color, asShot), 35, RawColor.tintOf(color, asShot))
+        assertTrue(shot.tint != 0)
+        // Touching 白平衡 without moving it away from the shot's own temperature keeps the shot's colour.
+        val touched = shot.develop(RawOptions(kelvin = shot.kelvin))
+        val developed = RawColor.neutral(color, touched.kelvin, touched.tint)
+        // A neutral's scale does not matter, only its balance against green.
+        assertArrayEquals(DoubleArray(3) { asShot[it] / asShot[1] }, DoubleArray(3) { developed[it] / developed[1] }, 0.01)
+    }
+
+    @Test fun shotTintIsAddedOnlyOnceAKelvinIsChosen() {
+        val green = RawShot(5000, 35, tint = 12)
+        assertEquals(RawOptions(kelvin = 5200, tint = 9), green.develop(RawOptions(kelvin = 5200, tint = -3)))
+        assertEquals(RawOptions(tint = -3, denoise = 20), green.develop(RawOptions(tint = -3, denoise = 20)))
+        assertEquals(50, green.develop(RawOptions(kelvin = 5200, tint = 45)).tint)
     }
 }

@@ -71,6 +71,19 @@ object RawColor {
     }
 
     /**
+     * The tint (−50..50) that [neutral] (−50..50, as [neutral]'s own `tint` means it) carries off the temperature curve:
+     * how far its green sits from the neutral of the same red/blue balance, [kelvinOf], made with no tint.
+     */
+    fun tintOf(color: DngColor, neutral: DoubleArray): Int {
+        val kelvin = kelvinOf(color, neutral)
+        val curve = normalizeGreen(ColorMatrix.vector(xyzToCamera(color, kelvin), WhitePoint.xyz(kelvin)))
+        val n = normalizeGreen(neutral)
+        // neutral() moves green by +0.36 and red, blue by −0.18 stops per 50: red × blue by −1.08 stops against green.
+        val shift = ln(curve[0] * curve[2] / (n[0] * n[2])) / ln(2.0) / 1.08
+        return (shift * 50).roundToInt().coerceIn(-50, 50)
+    }
+
+    /**
      * The transform for a shot balanced to [neutral]. The neutral's scale does not matter: the reference neutral is scaled to
      * a largest channel of 1, so a fully exposed sensor maps to white (Adobe's DNG convention).
      */

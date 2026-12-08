@@ -102,7 +102,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
             rawRequests.collect { request ->
                 val (requested, options) = request ?: return@collect
                 try {
-                    val light = requested.develop(options)
+                    val light = requested.develop(_state.value.rawShot?.develop(options) ?: options)
                     if (requested === session) _state.update { it.copy(linear = light, linearRaw = options, selection = it.selection.relit()) }
                 } catch (error: Exception) {
                     // A closed session's work is dropped; only this collector being cancelled ends it.
@@ -214,7 +214,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                 savedState["source-raw"] = raw
                 savedState["source-aspect"] = aspect?.name
                 session = opened
-                val shot = opened?.preview?.let { RawShot(it.kelvin, it.denoise) }
+                val shot = opened?.preview?.let { RawShot(it.kelvin, it.denoise, it.tint) }
                 _state.update { it.copy(bitmap = preview.bitmap, linear = preview.linear, baseLinear = preview.linear,
                     linearRaw = preview.linear?.let { RawOptions() }, rawShot = shot, loading = false,
                     selection = it.selection.copy(revision = it.selection.revision + 1, renderedRevision = -1)) }
@@ -331,7 +331,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         if (current.isBatch) { saveBatch(current, file, onSaved); return }
         val filter = current.selection.filter
         val chosenRaw = current.selection.raw
-        val raw = if (sourceRaw) chosenRaw else null
+        val raw = if (sourceRaw) current.rawShot?.develop(chosenRaw) ?: chosenRaw else null
         val aspect = sourceAspect.takeIf { sourceRaw }
         _state.update { it.copy(saving = true, error = null) }
         savingJob = viewModelScope.launch {
@@ -351,6 +351,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         val base = current.selection.filter
         // One photo filmed twice keeps its adjustments; several photos are developed with their own defaults.
         val batchRaw = current.selection.rawFor(current.sources.size)
+        val developRaw = current.rawShot?.develop(batchRaw) ?: batchRaw
         val chosen = current.selection.chosen
         val filterIds = FilterChoice.jobFilterIds(chosen)
         val filters: Map<String?, FilterSettings> = filterIds.associateWith { id ->
@@ -409,7 +410,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                         val (raw, aspect) = rawSources[job.source] ?: cachedRaw
                         PhotoStorage.processAndSave(app, file, filters.getValue(job.filterId), SaveTarget.EDIT,
                             saveOriginal = job.source !in withOriginal && !PhotoStorage.originalExists(app, SaveTarget.EDIT, time),
-                            time = time, index = number, aspect = aspect, raw = if (raw) batchRaw else null).toString().also { withOriginal += job.source }
+                            time = time, index = number, aspect = aspect, raw = if (raw) developRaw else null).toString().also { withOriginal += job.source }
                     }
                 }, { progress ->
                     persistBatch(progress)

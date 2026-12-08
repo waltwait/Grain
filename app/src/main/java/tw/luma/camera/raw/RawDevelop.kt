@@ -21,7 +21,7 @@ class LinearPixels(val width: Int, val height: Int, val rgba: FloatBuffer)
  * An editor preview: [base] is [linear] shown without film, for the first frame and the original comparison; [kelvin]
  * and [denoise] are the shot's own white balance and noise reduction.
  */
-class RawPreview(val base: Bitmap, val linear: LinearPixels, val kelvin: Int, val denoise: Int)
+class RawPreview(val base: Bitmap, val linear: LinearPixels, val kelvin: Int, val tint: Int, val denoise: Int)
 
 class RawDeveloped(val bitmap: Bitmap, val kelvin: Int, val denoise: Int)
 
@@ -50,7 +50,9 @@ object RawDevelop {
      */
     fun preview(dng: File, maxPixels: Int, aspect: FrameAspect? = null): RawPreview {
         val raw = grainTrace("Grain.raw.read") { DngReader.read(dng) }
-        val transform = RawColor.transform(raw.color, RawColor.neutral(raw.color, null, 0))
+        val neutral = RawColor.neutral(raw.color, null, 0)
+        val transform = RawColor.transform(raw.color, neutral)
+        val tint = RawColor.tintOf(raw.color, neutral)
         val denoise = RawDenoise.defaultStrength(raw.iso)
         return EglCore().use {
             RawDeveloper().use { developer ->
@@ -61,7 +63,7 @@ object RawDevelop {
                     val base = LutRenderer(false).use {
                         it.renderTiles(output.texture, output.width, output.height, crop, FilterSettings(), linear = true)
                     }
-                    RawPreview(base, linear, transform.kelvin, denoise)
+                    RawPreview(base, linear, transform.kelvin, tint, denoise)
                 } finally { GLES30.glDeleteTextures(1, intArrayOf(output.texture), 0) }
             }
         }

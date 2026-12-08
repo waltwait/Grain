@@ -66,8 +66,9 @@ internal class RawEditSession private constructor(
             val base = LutRenderer(false).use {
                 it.renderTiles(output.texture, output.width, output.height, crop, FilterSettings(), linear = true)
             }
-            val kelvin = RawColor.transform(raw.color, RawColor.neutral(raw.color, null, 0)).kelvin
-            preview = RawPreview(base, linear, kelvin, defaultDenoise)
+            val neutral = RawColor.neutral(raw.color, null, 0)
+            val kelvin = RawColor.transform(raw.color, neutral).kelvin
+            preview = RawPreview(base, linear, kelvin, RawColor.tintOf(raw.color, neutral), defaultDenoise)
         } finally { developer.delete(output.texture) }
     }
 

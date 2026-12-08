@@ -10,8 +10,18 @@ enum class AdjustTool(val title: String) {
     WHITE_BALANCE("白平衡"), TINT("色偏"), EXPOSURE("曝光"), HIGHLIGHTS("亮部"), SHADOWS("暗部"), DENOISE("降噪"), WARMTH("冷暖")
 }
 
-/** A RAW photo's own values, which 白平衡 and 降噪 show and reset to. A JPEG photo has none. */
-data class RawShot(val kelvin: Int, val denoise: Int)
+/**
+ * A RAW photo's own values, which 白平衡 and 降噪 show and reset to. [tint] is how far the shot's white balance sits
+ * off the temperature curve. A JPEG photo has none.
+ */
+data class RawShot(val kelvin: Int, val denoise: Int, val tint: Int = 0) {
+    /**
+     * What to develop for the editor's [raw], whose tint is relative to the shot. Without a kelvin the DNG's own neutral
+     * already carries the shot's tint; a chosen kelvin starts from the temperature curve, so the shot's tint is added.
+     */
+    fun develop(raw: RawOptions): RawOptions =
+        if (raw.kelvin == null) raw else raw.copy(tint = (raw.tint + tint).coerceIn(-50, 50))
+}
 
 /** What the 調整 tab edits: the film's exposure, warmth, tint and tone, and a RAW photo's development. */
 data class Adjustment(val filter: FilterSettings, val raw: RawOptions)
