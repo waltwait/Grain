@@ -13,7 +13,9 @@ import java.io.File
 import tw.luma.camera.camera.FrameAspect
 import tw.luma.camera.raw.DngReader
 import tw.luma.camera.raw.LinearPixels
+import kotlinx.coroutines.CancellationException
 import tw.luma.camera.raw.RawDevelop
+import tw.luma.camera.raw.RawEditSession
 import tw.luma.camera.storage.PhotoImportIo
 import tw.luma.camera.storage.PhotoNames
 
@@ -60,6 +62,13 @@ internal object PhotoEditorSource {
         catch (_: OutOfMemoryError) { error("照片無法解碼") }
         return EditorPreview(raw.base, raw.linear)
     }
+
+    /** A Grain DNG kept on the GPU for the 調整 tab; [aspect] crops it from the middle, as its photo was. */
+    suspend fun openRaw(file: File, aspect: FrameAspect?): RawEditSession =
+        try { RawEditSession.open(file, RAW_PREVIEW_PIXELS, aspect) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { error("照片無法解碼") }
+        catch (_: OutOfMemoryError) { error("照片無法解碼") }
 
     /** Decode once, with the same sRGB and EXIF treatment as the full-size photo exporter. */
     private fun decode(file: File): Bitmap {
