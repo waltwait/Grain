@@ -14,4 +14,16 @@ internal object EditPairing {
         return rows.filterNot { PhotoNames.isOriginal(it.name) }
             .map { edited -> EditPair(edited, PhotoNames.originalBase(edited.name)?.let(originals::get)) }
     }
+
+    /**
+     * Camera photos: a DNG original is not listed on its own but rides on its photo, or every RAW photo would show twice.
+     * JPEG originals stay listed beside their photos as before, and a DNG original whose photo is gone stays visible.
+     */
+    fun attachRawOriginals(rows: List<EditRow>): List<EditPair> {
+        fun rawOriginal(row: EditRow) = PhotoNames.isOriginal(row.name) && row.name.endsWith(".dng", ignoreCase = true)
+        val raws = rows.filter(::rawOriginal).associateBy { it.name }
+        fun originalOf(row: EditRow) = if (rawOriginal(row)) null else PhotoNames.rawOriginalName(row.name)?.let(raws::get)
+        val attached = rows.mapNotNull(::originalOf).toSet()
+        return rows.filterNot { it in attached }.map { EditPair(it, originalOf(it)) }
+    }
 }

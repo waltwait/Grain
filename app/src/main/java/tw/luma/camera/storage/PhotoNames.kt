@@ -28,6 +28,22 @@ object PhotoNames {
 
     private val outputNumber = Regex("-\\d+$")
 
+    /** A RAW photo whose development kept failing is saved under the plain photo name, so the gallery lists it. */
+    fun rawOnly(time: String): String = SaveTarget.CAMERA.prefix + time + ".dng"
+
+    /** The DNG original a camera photo named [displayName] has when it was developed from RAW; null for anything but a photo. */
+    fun rawOriginalName(displayName: String): String? = originalBase(displayName)?.plus(".dng")
+
+    /** The first photo developed from the DNG original named [originalName]; null for any other name. */
+    fun photoOfRawOriginal(originalName: String): String? {
+        val base = originalName.takeIf { it.endsWith("$ORIGINAL_SUFFIX.dng", ignoreCase = true) }?.dropLast(ORIGINAL_SUFFIX.length + 4)
+        return base?.plus(EDITED_EXTENSION)
+    }
+
+    /** A DNG Grain wrote (an original, or a RAW photo kept undeveloped), which Grain develops itself. Other DNGs open as ordinary photos. */
+    fun isGrainRaw(displayName: String): Boolean =
+        displayName.startsWith(SaveTarget.CAMERA.prefix) && displayName.endsWith(".dng", ignoreCase = true)
+
     /**
      * The original's file name without extension for an edited photo's name, or null when [editedName] is not an edited photo.
      * Every output of one photo (… .jpg, …-2.jpg, …-3.jpg) shares the same original.

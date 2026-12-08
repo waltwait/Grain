@@ -12,7 +12,9 @@ import android.opengl.GLES30
 import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.view.Surface
+import tw.luma.camera.camera.PhotoCrop
 import tw.luma.camera.lut.CubeLut
+import tw.luma.camera.raw.RawTone
 import tw.luma.camera.lut.LutEncoding
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -101,6 +103,8 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
             uniform int uEncoding;
             uniform vec3 uMin, uMax, uWhiteBalance;
             uniform int uAdjustWhiteBalance;
+            // 1: the image holds linear light with sRGB primaries (a RAW development), not sRGB-encoded values.
+            uniform int uLinear;
             uniform mat3 uGamut;
             uniform float uSkin, uSkinInside;
             uniform vec4 uSkinRect;
@@ -137,6 +141,12 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
             }
             vec3 decodeSrgb(vec3 v) { return mix(v / 12.92, pow((v + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), v)); }
             vec3 encodeSrgb(vec3 v) { v = max(v, vec3(0.0)); return mix(v * 12.92, 1.055 * pow(v, vec3(1.0/2.4)) - 0.055, step(vec3(0.0031308), v)); }
+            // RAW highlights roll off above the knee instead of clipping; the same curve as RawTone.shoulder.
+            vec3 shoulder(vec3 x) {
+                float knee = ${RawTone.KNEE};
+                vec3 soft = knee + (1.0 - knee) * (1.0 - exp(-max(x - knee, 0.0) / (1.0 - knee)));
+                return mix(x, soft, step(vec3(knee), x));
+            }
             vec3 encodeLog(vec3 v) {
                 v = max(v, vec3(0.0));
                 if (uEncoding == 1) return mix(8.735631 * v + 0.092864, 0.344676 * log(0.555556 * v + 0.009468) / log(10.0) + 0.790453, step(vec3(0.00089), v));
@@ -155,7 +165,12 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
                     if (within == (uSkinInside > 0.5)) original = softenSkin(original, vUv);
                 }
                 vec3 adjusted = original;
-                if (uBrightness != 0.0 || uAdjustWhiteBalance != 0) {
+                vec3 linearLight = vec3(0.0);
+                if (uLinear != 0) {
+                    linearLight = original * exp2(uBrightness);
+                    if (uAdjustWhiteBalance != 0) linearLight *= uWhiteBalance;
+                    adjusted = clamp(encodeSrgb(shoulder(linearLight)), 0.0, 1.0);
+                } else if (uBrightness != 0.0 || uAdjustWhiteBalance != 0) {
                     vec3 linear = decodeSrgb(original) * exp2(uBrightness);
                     if (uAdjustWhiteBalance != 0) linear *= uWhiteBalance;
                     adjusted = clamp(encodeSrgb(linear), 0.0, 1.0);
@@ -165,7 +180,8 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
                     return;
                 }
                 vec3 inputColor = adjusted;
-                if (uEncoding != 0) inputColor = encodeLog(uGamut * decodeSrgb(adjusted));
+                // From RAW, F-Log films get the scene's linear light, highlights and all, rather than the decoded picture.
+                if (uEncoding != 0) inputColor = encodeLog(uGamut * (uLinear != 0 ? linearLight : decodeSrgb(adjusted)));
                 vec3 mapped = adjusted;
                 if (uSize > 1.0) {
                     vec3 p = clamp((inputColor - uMin) / (uMax - uMin), 0.0, 1.0);
@@ -224,7 +240,7 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
 
     /** [skin] softens skin in the front camera's part of a back-and-front frame; null leaves the picture as it is. */
     fun draw(image: Int, width: Int, height: Int, settings: FilterSettings, transform: FloatArray = identity,
-        viewportX: Int = 0, viewportY: Int = 0, skin: SkinPass? = null) {
+        viewportX: Int = 0, viewportY: Int = 0, skin: SkinPass? = null, linear: Boolean = false) {
         if (uploaded !== settings.lut) grainTrace("Grain.lut.upload") { upload(settings.lut) }
         GLES30.glViewport(viewportX, viewportY, width, height)
         GLES30.glUseProgram(program)
@@ -250,6 +266,7 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
             GLES30.glUniformMatrix3fv(uniform("uGamut"), 1, false, ColorMatrices.forEncoding(settings.encoding), 0)
             appliedSettings = settings
         }
+        GLES30.glUniform1i(uniform("uLinear"), if (linear) 1 else 0)
         GLES30.glUniform1f(uniform("uSkin"), skin?.strength ?: 0f)
         if (skin != null) {
             GLES30.glUniform1f(uniform("uSkinInside"), if (skin.inside) 1f else 0f)
@@ -259,6 +276,41 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glDisableVertexAttribArray(position); GLES30.glDisableVertexAttribArray(uv)
         check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GPU 濾鏡處理失敗" }
+    }
+
+    /**
+     * Films [crop] of a full-size [input] texture into a bitmap, one 1024 tile at a time. [linear] input is a RAW
+     * development (linear light, sRGB primaries). Tiles sample the whole texture, so they meet without seams.
+     */
+    fun renderTiles(input: Int, inputWidth: Int, inputHeight: Int, crop: PhotoCrop, settings: FilterSettings, linear: Boolean): Bitmap {
+        val max = IntArray(1); GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, max, 0)
+        val tileSize = minOf(1024, max[0])
+        require(tileSize > 0 && crop.width > 0 && crop.height > 0) { "GPU 無法處理圖片" }
+        val result = Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
+        val readback = RgbaReadback(minOf(tileSize, crop.width) * minOf(tileSize, crop.height))
+        val output = texture(GLES30.GL_TEXTURE_2D)
+        val fb = IntArray(1); GLES30.glGenFramebuffers(1, fb, 0)
+        val transform = FloatArray(16)
+        try {
+            for (top in 0 until crop.height step tileSize) for (left in 0 until crop.width step tileSize) {
+                val w = minOf(tileSize, crop.width - left); val h = minOf(tileSize, crop.height - top)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, output)
+                GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fb[0])
+                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, output, 0)
+                check(GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE)
+                // The tile's 0..1 UV maps onto its own pixels of the input; each pixel centre lands on a texel centre.
+                Matrix.setIdentityM(transform, 0)
+                transform[0] = w.toFloat() / inputWidth; transform[5] = h.toFloat() / inputHeight
+                transform[12] = (crop.left + left).toFloat() / inputWidth; transform[13] = (crop.top + top).toFloat() / inputHeight
+                grainTrace("Grain.photo.tile.draw") { draw(input, w, h, settings, transform, linear = linear) }
+                readback.pixels.clear()
+                grainTrace("Grain.photo.tile.readback") { GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, readback.pixels) }
+                result.setPixels(readback.decode(w * h), 0, w, left, top, w, h)
+            }
+            return result
+        } catch (e: Throwable) { result.recycle(); throw e }
+        finally { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glDeleteFramebuffers(1, fb, 0); GLES30.glDeleteTextures(1, intArrayOf(output), 0) }
     }
 
     override fun close() { GLES30.glDeleteTextures(1, intArrayOf(lutTexture), 0); GLES30.glDeleteProgram(program) }

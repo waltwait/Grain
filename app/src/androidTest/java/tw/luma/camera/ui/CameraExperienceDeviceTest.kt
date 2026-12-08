@@ -25,6 +25,7 @@ import tw.luma.camera.CaptureMode
 import tw.luma.camera.MainActivity
 import tw.luma.camera.RecordingStatus
 import tw.luma.camera.camera.FrameAspect
+import tw.luma.camera.camera.OriginalMode
 import tw.luma.camera.camera.ZoomControls
 import java.io.File
 import kotlin.math.abs
@@ -83,7 +84,7 @@ class CameraExperienceDeviceTest {
         val before = model.state.value
         var saved: android.net.Uri? = null
         try {
-            ui.runOnIdle { model.mode(CaptureMode.PHOTO); model.saveOriginal(false); model.clearMessage() }
+            ui.runOnIdle { model.mode(CaptureMode.PHOTO); model.originalMode(OriginalMode.OFF); model.clearMessage() }
             ui.waitUntil(30_000) { model.state.value.ready && model.state.value.mode == CaptureMode.PHOTO }
             val frame = ui.onNodeWithTag("viewfinder").fetchSemanticsNode().boundsInRoot
             val gallery = ui.onNodeWithTag("open-gallery").fetchSemanticsNode().boundsInRoot
@@ -116,7 +117,7 @@ class CameraExperienceDeviceTest {
             assertEquals(frame, ui.onNodeWithTag("viewfinder").fetchSemanticsNode().boundsInRoot)
         } finally {
             saved?.let { ui.activity.contentResolver.delete(it, null, null) }
-            ui.runOnIdle { model.clearMessage(); model.saveOriginal(before.saveOriginal); model.mode(before.mode) }
+            ui.runOnIdle { model.clearMessage(); model.originalMode(before.originalMode); model.mode(before.mode) }
         }
     }
 
@@ -482,7 +483,7 @@ class CameraExperienceDeviceTest {
         val before = model.state.value
         var saved: android.net.Uri? = null
         try {
-            ui.runOnIdle { model.mode(CaptureMode.PHOTO); model.saveOriginal(false); model.aspect(FrameAspect.RATIO_4_3); model.selectLut("builtin-2") }
+            ui.runOnIdle { model.mode(CaptureMode.PHOTO); model.originalMode(OriginalMode.OFF); model.aspect(FrameAspect.RATIO_4_3); model.selectLut("builtin-2") }
             ui.waitUntil(30_000) { model.state.value.ready && model.state.value.mode == CaptureMode.PHOTO }
             org.junit.Assume.assumeTrue("Needs a phone that lists a front and back camera pair", model.state.value.dualAvailable)
             ui.onNodeWithTag("controls-tray-toggle").performClick()
@@ -513,7 +514,7 @@ class CameraExperienceDeviceTest {
         } finally {
             saved?.let { ui.activity.contentResolver.delete(it, null, null) }
             ui.runOnIdle {
-                model.dual(before.dualPhoto); model.saveOriginal(before.saveOriginal); model.aspect(before.photoAspect)
+                model.dual(before.dualPhoto); model.originalMode(before.originalMode); model.aspect(before.photoAspect)
                 model.selectLut(before.selectedLut); model.changeFilter { before.filter }; model.mode(before.mode)
             }
             ready()
@@ -899,7 +900,7 @@ class CameraExperienceDeviceTest {
         val before = model.state.value
         val saved = mutableListOf<android.net.Uri>()
         try {
-            ui.runOnIdle { model.mode(CaptureMode.PHOTO); model.saveOriginal(false); model.clearMessage() }
+            ui.runOnIdle { model.mode(CaptureMode.PHOTO); model.originalMode(OriginalMode.OFF); model.clearMessage() }
             ui.waitUntil(30_000) { model.state.value.ready && model.state.value.mode == CaptureMode.PHOTO }
             for (label in FrameAspect.entries.map { it.label }) ui.onAllNodesWithText(label).assertCountEquals(0)
             val area = ui.onNodeWithTag("viewfinder").fetchSemanticsNode().boundsInRoot
@@ -920,7 +921,7 @@ class CameraExperienceDeviceTest {
         } finally {
             saved.forEach { ui.activity.contentResolver.delete(it, null, null) }
             ui.runOnIdle {
-                model.clearMessage(); model.saveOriginal(before.saveOriginal)
+                model.clearMessage(); model.originalMode(before.originalMode)
                 model.aspect(before.photoAspect)
                 model.mode(before.mode)
             }
@@ -1037,6 +1038,23 @@ class CameraExperienceDeviceTest {
             }
             assertEquals("Three taps return to where it started", start, mode)
         } finally { ui.runOnIdle { model().changeCapture { it.copy(flash = start) } } }
+    }
+
+    @Test fun originalTileCyclesOffJpgRaw() {
+        ready()
+        val model = model()
+        val before = model.state.value.originalMode
+        try {
+            ui.runOnIdle { model.mode(CaptureMode.PHOTO); model.originalMode(OriginalMode.OFF) }
+            ui.waitUntil(30_000) { model.state.value.ready && model.state.value.mode == CaptureMode.PHOTO }
+            ui.onNodeWithContentDescription("相機控制項").performClick()
+            ui.onNodeWithTag("controls-tray").assertIsDisplayed()
+            for (expected in listOf("JPG", "RAW", "關")) {
+                ui.onNodeWithTag("original-mode").performClick()
+                ui.onNodeWithTag("original-mode").assert(hasText(expected))
+                ui.runOnIdle { assertEquals(expected, model.state.value.originalMode.label) }
+            }
+        } finally { ui.runOnIdle { model.originalMode(before) } }
     }
 
     @Test fun galleryTitleStaysPutWhenSwitchingTabs() {

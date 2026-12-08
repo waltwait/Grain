@@ -1,0 +1,23 @@
+package tw.luma.camera.editor
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import tw.luma.camera.raw.DngSpec
+import tw.luma.camera.raw.DngTestWriter
+
+class PhotoEditorSourceTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test fun onlyAGrainNamedDngGrainCanReadIsDevelopedAsRaw() {
+        val grain = folder.newFile().also { DngTestWriter.write(it, DngSpec(IntArray(48) { 200 + it })) }
+        assertTrue(PhotoEditorSource.rawDng(grain, "GRAIN_20261208_101500_123_original.dng"))
+        assertFalse("Another app's DNG opens as a photo", PhotoEditorSource.rawDng(grain, "IMG_0001.dng"))
+        assertFalse(PhotoEditorSource.rawDng(grain, null))
+        // Another app's compressed DNG kept as an edit's original carries a Grain name.
+        val foreign = folder.newFile().also { DngTestWriter.write(it, DngSpec(IntArray(48) { 200 + it }, compression = 7)) }
+        assertFalse(PhotoEditorSource.rawDng(foreign, "GRAIN_EDIT_20261208_101500_123_original.dng"))
+    }
+}

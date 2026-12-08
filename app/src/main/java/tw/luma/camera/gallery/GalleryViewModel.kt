@@ -21,6 +21,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import tw.luma.camera.performance.grainTrace
+import tw.luma.camera.raw.RawDevelop
+import tw.luma.camera.storage.ImageFormat
 import tw.luma.camera.storage.SaveTarget
 import tw.luma.camera.storage.VideoStorage
 import tw.luma.camera.ui.NO_FILTER_LABEL
@@ -28,7 +30,10 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.File
 
 data class GalleryItem(val uri: Uri, val name: String, val video: Boolean, val addedSeconds: Long, val durationMs: Long, val id: Long,
-    val original: Uri? = null)
+    val original: Uri? = null, val originalName: String? = null) {
+    /** A RAW photo is edited from its DNG original; any other photo from itself. */
+    val editSource: Uri get() = original?.takeIf { originalName?.endsWith(".dng", ignoreCase = true) == true } ?: uri
+}
 data class GalleryState(val items: List<GalleryItem> = emptyList(), val loading: Boolean = true, val error: String? = null,
     val edits: List<GalleryItem> = emptyList())
 
@@ -81,7 +86,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 result += GalleryItem(ContentUris.withAppendedId(collection, cursor.getLong(0)), cursor.getString(1) ?: "Grain", video,
                     cursor.getLong(2), if (video) cursor.getLong(3) else 0, cursor.getLong(0))
             }
-            result
+            if (video) result else {
+                // A RAW photo's DNG original rides on the photo instead of showing as a second item.
+                val byId = result.associateBy { it.id }
+                EditPairing.attachRawOriginals(result.map { EditRow(it.id, it.name, it.addedSeconds) }).map { pair ->
+                    byId.getValue(pair.edited.id).copy(original = pair.original?.let { ContentUris.withAppendedId(collection, it.id) },
+                        originalName = pair.original?.name)
+                }
+            }
         }.orEmpty()
     }
 
@@ -131,7 +143,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }.orEmpty()
         return EditPairing.pair(rows).map { pair ->
             GalleryItem(ContentUris.withAppendedId(collection, pair.edited.id), pair.edited.name, false, pair.edited.addedSeconds, 0, pair.edited.id,
-                pair.original?.let { ContentUris.withAppendedId(collection, it.id) })
+                pair.original?.let { ContentUris.withAppendedId(collection, it.id) }, pair.original?.name)
         }
     }
 
@@ -148,13 +160,27 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     suspend fun photo(item: GalleryItem): Bitmap = photos.get(item.uri.toString()) ?: photoSlots.withPermit {
         withContext(Dispatchers.IO) {
             ensureActive()
-            photos.get(item.uri.toString()) ?: grainTrace("Grain.gallery.photoDecode") {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, item.uri)) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.setTargetSampleSize(PhotoViewport.sampleSize(info.size.width, info.size.height, 8_000_000))
-                }.also { photos.put(item.uri.toString(), it) }
-            }
+            photos.get(item.uri.toString()) ?: grainTrace("Grain.gallery.photoDecode") { decodePhoto(item.uri) }
+                .also { photos.put(item.uri.toString(), it) }
         }
+    }
+
+    private fun decodePhoto(uri: Uri): Bitmap {
+        val mime = resolver.getType(uri)
+        if (mime == ImageFormat.DNG) developedDng(uri, mime)?.let { return it }
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetSampleSize(PhotoViewport.sampleSize(info.size.width, info.size.height, 8_000_000))
+        }
+    }
+
+    /** A DNG Grain can read, developed upright as the editor shows it before any film; null leaves it to the phone. */
+    private fun developedDng(uri: Uri, mime: String): Bitmap? {
+        val copy = File.createTempFile("view-", ".dng", getApplication<Application>().cacheDir)
+        try {
+            requireNotNull(resolver.openInputStream(uri)) { "照片無法讀取" }.use { input -> copy.outputStream().use { input.copyTo(it) } }
+            return if (ViewerDecode.developsItself(mime, copy)) RawDevelop.preview(copy, 8_000_000).base else null
+        } finally { copy.delete() }
     }
 
     fun releasePhotos() { photos.evictAll() }

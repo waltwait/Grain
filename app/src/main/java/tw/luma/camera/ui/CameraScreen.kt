@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.sp
+import tw.luma.camera.camera.OriginalMode
 import tw.luma.camera.camera.FlashControl
 import tw.luma.camera.camera.FlashMode
 import tw.luma.camera.CaptureMode
@@ -210,7 +211,9 @@ fun CameraScreen(model: CameraViewModel, orientation: CameraOrientation = Camera
         lifecycle.lifecycle.addObserver(observer)
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
-    DisposableEffect(view, lifecycle, permitted, state.front, state.mode, bindAspect, viewfinderLandscape, state.dualWanted, retry) {
+    // Only RAW changes what the camera binds; switching between off and JPG does not.
+    val rawWanted = state.originalMode == OriginalMode.RAW
+    DisposableEffect(view, lifecycle, permitted, state.front, state.mode, bindAspect, viewfinderLandscape, state.dualWanted, rawWanted, retry) {
         focusFeedback = null
         exposureAnchor = null
         exposureFeedback = null
@@ -222,7 +225,7 @@ fun CameraScreen(model: CameraViewModel, orientation: CameraOrientation = Camera
         if (permitted && landscapeFrame != null) {
             val processor = LutSurfaceProcessor { error -> ContextCompat.getMainExecutor(context).execute { model.cameraError(error.message ?: "GPU 預覽失敗") } }
             val next = CameraEngine(context, lifecycle, view, processor, model::ready, model::actual, model::cameraError,
-                model::videoQuality, model::message, model::dualLenses, model::dualFailed)
+                model::videoQuality, model::message, model::dualLenses, model::dualFailed, onRawSupport = model::rawSupport)
             next.setCaptureRotation(currentRotation)
             owned = next; engine = next; processor.settings = state.filter
             var multiTouch = false
@@ -309,7 +312,8 @@ fun CameraScreen(model: CameraViewModel, orientation: CameraOrientation = Camera
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) exposureDragging = false
                 true
             }
-            view.post { model.state.value.let { next.bind(it.front, it.mode == CaptureMode.VIDEO, bindAspect, landscapeFrame, it.dualWanted) } }
+            view.post { model.state.value.let { next.bind(it.front, it.mode == CaptureMode.VIDEO, bindAspect, landscapeFrame, it.dualWanted,
+                raw = it.originalMode == OriginalMode.RAW) } }
         }
         onDispose { owned?.close(); view.setOnTouchListener(null); view.keepScreenOn = false; engine = null; focusFeedback = null }
     }
@@ -557,8 +561,9 @@ internal fun NativeCameraToolbar(state: CameraUiState, modifier: Modifier = Modi
                 }) {
                 Row(Modifier.padding(start = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                     CameraGlyph("lut", Modifier.size(16.dp).cameraControlRotation()); Spacer(Modifier.width(7.dp))
-                    Text(state.filter.lut?.title?.removePrefix("富士 ") ?: NO_FILTER_LABEL, color = Color.White, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    Text(state.filter.lut?.title?.removePrefix("富士 ") ?: NO_FILTER_LABEL, Modifier.weight(1f, fill = false), color = Color.White,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    if (state.rawShot) RawTag(Modifier.padding(start = 6.dp))
                 }
             }
         }
@@ -605,7 +610,7 @@ private fun CameraDock(state: CameraUiState, model: CameraViewModel, shutter: ()
     val gallery: @Composable () -> Unit = {
         SavedMediaButton(state.thumbnail, state.captureFeedback.savedRevision,
             state.captureFeedback.phase == tw.luma.camera.camera.PhotoPhase.SAVING || state.recordingStatus == RecordingStatus.STOPPING,
-            enabled, openGallery)
+            enabled, developing = state.rawPending, developingPreview = state.rawPreview, onClick = openGallery)
     }
     // Recording together, the same button swaps which camera fills the frame.
     val flip: @Composable () -> Unit = { GlassIcon("flip", if (state.dualWanted && state.dualAvailable) "互換大小畫面" else "切換前後鏡頭",
@@ -694,9 +699,8 @@ private fun ControlsPanel(state: CameraUiState, model: CameraViewModel, close: (
                 if (together) PanelTile("skin", "柔膚", if (state.softSkin) "開" else "關", true,
                     Modifier.weight(1f).testTag("soft-skin-toggle").semantics { selected = state.softSkin }) { model.softSkin(!state.softSkin) }
                 PanelTile("grid", "格線", if (state.grid) "開" else "關", true, Modifier.weight(1f)) { model.toggleGrid() }
-                if (photo) PanelTile("original", "存原圖", if (state.saveOriginal) "開" else "關", !state.busy, Modifier.weight(1f)) {
-                    model.saveOriginal(!state.saveOriginal)
-                }
+                if (photo) PanelTile("original", "存原圖", state.originalMode.label, !state.busy, Modifier.weight(1f).testTag("original-mode"),
+                    selected = state.originalMode == OriginalMode.RAW) { model.cycleOriginalMode() }
             }
             AnimatedVisibility(ratios, enter = GrainMotion.expandIn(), exit = GrainMotion.shrinkOut()) {
                 Row(Modifier.padding(top = 10.dp).fillMaxWidth().background(Color.White.copy(alpha = .1f), CircleShape).padding(4.dp)) {
@@ -850,7 +854,13 @@ private fun ControlsSheet(panel: String, state: CameraUiState, model: CameraView
                     if (caps.awbLock && state.capture.kelvin == null && state.capture.wbMode == android.hardware.camera2.CaptureRequest.CONTROL_AWB_MODE_AUTO) {
                         ToggleRow("鎖定自動白平衡", state.capture.wbLocked, !state.capture.manual) { checked -> model.changeCapture { it.copy(wbLocked = checked) } }
                     }
-                    ToggleRow("同時儲存原圖", state.saveOriginal, !state.busy, model::saveOriginal)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("存原圖", Modifier.weight(1f))
+                        OriginalMode.entries.forEach { mode ->
+                            FilterChip(state.originalMode == mode, { model.originalMode(mode) }, { Text(mode.label) }, enabled = !state.busy, colors = grainChipColors())
+                        }
+                    }
                     ToggleRow("顯示構圖格線", state.grid) { model.toggleGrid() }
                     OutlinedButton(onClick = importLut, enabled = !state.busy && !state.recording) { Text("匯入 LUT") }
                     OutlinedButton(onClick = updates, enabled = !state.busy && !state.recording, modifier = Modifier.testTag("open-updates")) { Text(tw.luma.camera.update.UpdatePrompt.entryLabel(newVersion)) }

@@ -18,8 +18,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tw.luma.camera.LutEntry
+import tw.luma.camera.camera.FrameAspect
 import tw.luma.camera.gl.FilterSettings
 import tw.luma.camera.lut.FilterSwitching
+import tw.luma.camera.raw.LinearPixels
+import tw.luma.camera.raw.RawOptions
 import tw.luma.camera.storage.PhotoNames
 import tw.luma.camera.storage.PhotoImportIo
 import tw.luma.camera.storage.PhotoStorage
@@ -27,6 +30,8 @@ import tw.luma.camera.storage.SaveTarget
 
 data class PhotoEditorUiState(
     val bitmap: Bitmap? = null,
+    /** A Grain DNG's developed light; the preview films this instead of [bitmap], which is it without film. */
+    val linear: LinearPixels? = null,
     val selection: PhotoEditSelection = PhotoEditSelection(),
     val loading: Boolean = false,
     val saving: Boolean = false,
@@ -52,6 +57,10 @@ data class PhotoEditorUiState(
 class PhotoEditorViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
     private val cache = File(application.cacheDir, "photo-editor").apply { mkdirs() }
     private var source: File? = null
+    /** [source] is a Grain DNG, developed again when saved. */
+    private var sourceRaw = savedState.get<Boolean>("source-raw") ?: false
+    /** The frame its RAW photo was cut to; the editor keeps it, having no crop of its own. */
+    private var sourceAspect = savedState.get<String>("source-aspect")?.let { name -> FrameAspect.entries.firstOrNull { it.name == name } }
     private var loadingJob: Job? = null
     private var savingJob: Job? = null
     @Volatile private var stopRequested = false
@@ -137,12 +146,14 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         source?.takeUnless { it == cached }?.delete()
         source = null
         val revision = ++loadRevision
-        _state.update { it.copy(bitmap = null, loading = true, error = null) }
+        _state.update { it.copy(bitmap = null, linear = null, loading = true, error = null) }
         loadingJob = viewModelScope.launch {
             var candidate = cached
             var accepted = false
             try {
-                val bitmap = withContext(Dispatchers.IO) {
+                var raw = sourceRaw
+                var aspect = sourceAspect
+                val preview = withContext(Dispatchers.IO) {
                     val file = candidate ?: File.createTempFile("edit-", ".image", cache).also { candidate = it }
                     if (uri != null) {
                         val activeContext = coroutineContext
@@ -151,12 +162,23 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                         }
                     }
                     ensureActive()
-                    PhotoEditorSource.preview(file)
+                    // A photo restored from its cached copy keeps what was found when it was opened.
+                    if (uri != null) {
+                        val resolver = getApplication<Application>().contentResolver
+                        val name = PhotoEditorSource.displayName(resolver, uri)
+                        raw = PhotoEditorSource.rawDng(file, name)
+                        aspect = if (raw && name != null) PhotoEditorSource.rawAspect(resolver, uri, name) else null
+                    }
+                    PhotoEditorSource.preview(file, raw, aspect)
                 }
                 if (revision != loadRevision) return@launch
                 source = requireNotNull(candidate)
+                sourceRaw = raw
+                sourceAspect = aspect
                 savedState["source"] = source!!.absolutePath
-                _state.update { it.copy(bitmap = bitmap, loading = false,
+                savedState["source-raw"] = raw
+                savedState["source-aspect"] = aspect?.name
+                _state.update { it.copy(bitmap = preview.bitmap, linear = preview.linear, loading = false,
                     selection = it.selection.copy(revision = it.selection.revision + 1, renderedRevision = -1)) }
                 accepted = true
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -234,10 +256,15 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         if (!current.canSave) return
         if (current.isBatch) { saveBatch(current, file, onSaved); return }
         val filter = current.selection.filter
+        // Phase one develops every Grain DNG with the shot's own white balance and noise reduction.
+        val raw = if (sourceRaw) RawOptions() else null
+        val aspect = sourceAspect.takeIf { sourceRaw }
         _state.update { it.copy(saving = true, error = null) }
         savingJob = viewModelScope.launch {
             try {
-                val uri = withContext(Dispatchers.IO) { PhotoStorage.processAndSave(getApplication(), file, filter, SaveTarget.EDIT) }
+                val uri = withContext(Dispatchers.IO) {
+                    PhotoStorage.processAndSave(getApplication(), file, filter, SaveTarget.EDIT, aspect = aspect, raw = raw)
+                }
                 _state.update { it.copy(savedUri = uri, selection = it.selection.copy(savedFilter = filter)) }
                 onSaved(uri)
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -255,6 +282,9 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         }
         val outputNumbers = filterIds.withIndex().associate { it.value to it.index + 1 }
         val cachedSource = current.sources[current.previewIndex]
+        val cachedRaw = sourceRaw to sourceAspect.takeIf { sourceRaw }
+        // Whether each photo is a Grain DNG, and the frame its RAW photo was cut to.
+        val rawSources = HashMap<String, Pair<Boolean, FrameAspect?>>()
         val previous = current.batch ?: PhotoBatchProgress.pending(current.sources, filterIds)
         val jobs = previous.items.associateBy { it.id }
         val alreadySaved = previous.items.filter { it.status == PhotoBatchStatus.SAVED }.map { it.id }.toSet()
@@ -288,16 +318,22 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                                     requireNotNull(getApplication<Application>().contentResolver.openInputStream(Uri.parse(job.source))) { "照片無法讀取" }.use { input ->
                                         copy.outputStream().use { output -> PhotoImportIo.copy(input, output) { activeContext.ensureActive() } }
                                     }
-                                    PhotoEditorSource.validate(copy)
+                                    val uri = Uri.parse(job.source)
+                                    val name = PhotoEditorSource.displayName(app.contentResolver, uri)
+                                    val raw = PhotoEditorSource.rawDng(copy, name)
+                                    rawSources[job.source] = raw to (if (raw && name != null) PhotoEditorSource.rawAspect(app.contentResolver, uri, name) else null)
+                                    // A DNG is checked when it is developed; the bitmap decoder may not read it.
+                                    if (!raw) PhotoEditorSource.validate(copy)
                                 }
                             } catch (error: Throwable) { if (!reused) copy.delete(); throw error }
                             working = job.source to copy
                             copy
                         }
                         ensureActive()
+                        val (raw, aspect) = rawSources[job.source] ?: cachedRaw
                         PhotoStorage.processAndSave(app, file, filters.getValue(job.filterId), SaveTarget.EDIT,
                             saveOriginal = job.source !in withOriginal && !PhotoStorage.originalExists(app, SaveTarget.EDIT, time),
-                            time = time, index = number).toString().also { withOriginal += job.source }
+                            time = time, index = number, aspect = aspect, raw = if (raw) RawOptions() else null).toString().also { withOriginal += job.source }
                     }
                 }, { progress ->
                     persistBatch(progress)

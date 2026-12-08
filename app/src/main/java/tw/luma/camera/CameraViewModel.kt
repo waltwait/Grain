@@ -27,6 +27,7 @@ import tw.luma.camera.camera.CameraCapabilities
 import tw.luma.camera.camera.CameraEngine
 import tw.luma.camera.camera.CaptureSettings
 import tw.luma.camera.camera.FrameAspect
+import tw.luma.camera.camera.OriginalMode
 import tw.luma.camera.camera.WhiteBalanceControls
 import tw.luma.camera.gl.FilterSettings
 import tw.luma.camera.lut.CubeLut
@@ -40,6 +41,10 @@ import tw.luma.camera.gallery.LatestMedia
 import tw.luma.camera.gallery.MediaRow
 import tw.luma.camera.storage.PhotoStorage
 import tw.luma.camera.storage.SaveTarget
+import tw.luma.camera.storage.ImageFormat
+import tw.luma.camera.raw.RawJobs
+import tw.luma.camera.raw.RawQueue
+import tw.luma.camera.raw.RawQueueHost
 import androidx.camera.video.VideoRecordEvent
 import java.io.File
 import tw.luma.camera.storage.LutImportIo
@@ -70,7 +75,13 @@ data class CameraUiState(
     val hasFlash: Boolean = false,
     val minZoom: Float = 1f,
     val maxZoom: Float = 1f,
-    val saveOriginal: Boolean = false,
+    val originalMode: OriginalMode = OriginalMode.OFF,
+    /** The bound camera writes RAW (DNG) photos. */
+    val rawSupported: Boolean = false,
+    /** RAW photos taken and still waiting to be developed. */
+    val rawPending: Int = 0,
+    /** The viewfinder frame shown in place of the thumbnail while RAW photos develop. */
+    val rawPreview: Bitmap? = null,
     val message: String? = null,
     val cameraError: String? = null,
     val savedUri: Uri? = null,
@@ -98,6 +109,9 @@ data class CameraUiState(
     val dualAvailable get() = !dualLenses.isNullOrEmpty()
     /** What this mode asks of the camera; it runs both only on a phone that lists a front and back pair. */
     val dualWanted get() = if (mode == CaptureMode.VIDEO) dual else dualPhoto
+    val saveOriginal get() = originalMode != OriginalMode.OFF
+    /** The next photo is developed from RAW. */
+    val rawShot get() = tw.luma.camera.camera.rawShot(originalMode, rawSupported, dualAvailable && dualWanted, mode == CaptureMode.PHOTO, capture.zoom)
     val liveControlsEnabled get() = ready && !busy && recordingStatus != RecordingStatus.STARTING && recordingStatus != RecordingStatus.STOPPING
 }
 
@@ -120,9 +134,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val lutDirectory = File(application.filesDir, "luts").apply { mkdirs() }
     private val captureExecutor = Executors.newSingleThreadExecutor()
     private var libraryReady = false
+    private val rawQueue = RawQueueHost.queue(application)
 
     init {
-        _state.update { it.copy(saveOriginal = prefs.getBoolean("saveOriginal", false), grid = prefs.getBoolean("grid", true), recordWithAudio = prefs.getBoolean("recordWithAudio", true),
+        _state.update { it.copy(originalMode = OriginalMode.restore(prefs.getString("originalMode", null),
+            if (prefs.contains("saveOriginal")) prefs.getBoolean("saveOriginal", false) else null), grid = prefs.getBoolean("grid", true), recordWithAudio = prefs.getBoolean("recordWithAudio", true),
             dual = prefs.getBoolean("dual", false), dualPhoto = prefs.getBoolean("dualPhoto", false), softSkin = prefs.getBoolean("softSkin", true),
             photoAspect = FrameAspect.parse(prefs.getString("photoAspect", null), FrameAspect.PHOTO_DEFAULT),
             videoAspect = FrameAspect.parse(prefs.getString("videoAspect", null), FrameAspect.VIDEO_DEFAULT)) }
@@ -149,6 +165,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _state.update { it.copy(luts = entries) }
             libraryReady = true
             selectLut(prefs.getString("selectedLut", null))
+            // RAW photos waiting from before develop once their films can be found.
+            RawQueueHost.provideLuts { id -> _state.value.luts.find { it.id == id }?.lut }
+        }
+        viewModelScope.launch { rawQueue.pending.collect { count -> _state.update { it.copy(rawPending = count) } } }
+        viewModelScope.launch {
+            rawQueue.events.collect { event ->
+                val (uri, mime) = when (event) {
+                    is RawQueue.Event.Saved -> event.uri to "image/jpeg"
+                    is RawQueue.Event.Kept -> event.uri to ImageFormat.DNG
+                }
+                val thumb = loadMediaThumbnail(uri)
+                _state.update { it.copy(savedUri = uri, thumbnail = thumb, savedMime = mime,
+                    rawPreview = if (it.rawPending == 0) null else it.rawPreview) }
+                if (event is RawQueue.Event.Kept) message("這張 RAW 顯影失敗，已把 DNG 存進相簿")
+            }
         }
     }
 
@@ -221,6 +252,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         prefs.edit { putBoolean(if (video) "dual" else "dualPhoto", enabled) }
     }
     fun dualLenses(value: String) { _state.update { if (it.dualLenses == value) it else it.copy(dualLenses = value) } }
+    fun rawSupport(supported: Boolean) { _state.update { if (it.rawSupported == supported) it else it.copy(rawSupported = supported) } }
     /** Only the shader changes, so this works mid-clip too. */
     fun softSkin(enabled: Boolean) { _state.update { it.copy(softSkin = enabled) }; prefs.edit { putBoolean("softSkin", enabled) } }
     /** The phone listed the pair but could not run it: back to one camera, which the screen then binds. */
@@ -230,7 +262,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun videoQuality(value: String) { _state.update { it.copy(videoQuality = value) } }
     fun toggleGrid() { _state.update { it.copy(grid = !it.grid) }; prefs.edit().putBoolean("grid", _state.value.grid).apply() }
-    fun saveOriginal(enabled: Boolean) { _state.update { it.copy(saveOriginal = enabled) }; prefs.edit().putBoolean("saveOriginal", enabled).apply() }
+    fun originalMode(mode: OriginalMode) {
+        _state.update { it.copy(originalMode = mode) }
+        // "saveOriginal" stays written so an older version reads the closest choice after a downgrade.
+        prefs.edit { putString("originalMode", mode.name); putBoolean("saveOriginal", mode != OriginalMode.OFF) }
+    }
+    fun cycleOriginalMode() = originalMode(_state.value.originalMode.next())
     fun message(text: String) { _state.update { it.copy(message = text) } }
     fun clearMessage(expected: String? = null) { _state.update {
         if (expected == null || it.message == expected) it.copy(message = null) else it
@@ -287,6 +324,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun takePhoto(engine: CameraEngine) {
         if (_state.value.busy || !_state.value.ready || _state.value.mode != CaptureMode.PHOTO) return
         val snapshot = _state.value
+        if (snapshot.rawShot) { takeRawPhoto(engine, snapshot); return }
         _state.update { it.copy(busy = true, message = null, captureFeedback = it.captureFeedback.startPhoto()) }
         val requestId = _state.value.captureFeedback.requestId
         viewModelScope.launch {
@@ -311,6 +349,45 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (it.captureFeedback.requestId == requestId) it.copy(busy = false,
                     captureFeedback = it.captureFeedback.failedPhoto(requestId)) else it
             } }
+        }
+    }
+
+    /**
+     * The shutter is free again once the DNG is written; the queue develops it with the film and settings of [snapshot].
+     * A full queue leaves the shutter dimmed, so only a full phone is worth a word.
+     */
+    private fun takeRawPhoto(engine: CameraEngine, snapshot: CameraUiState) {
+        if (!rawQueue.canAccept()) {
+            if (rawQueue.pending.value < RawQueue.MAX_PENDING) message("儲存空間不足，無法拍 RAW")
+            return
+        }
+        _state.update { it.copy(busy = true, message = null, captureFeedback = it.captureFeedback.startPhoto()) }
+        val requestId = _state.value.captureFeedback.requestId
+        val time = PhotoStorage.timeStamp()
+        val file = rawQueue.captureFile(time)
+        viewModelScope.launch {
+            var queued = false
+            try {
+                suspendCancellableCoroutine { continuation ->
+                    engine.capture(file, captureExecutor, raw = true) { result ->
+                        if (continuation.isActive) result.fold({ continuation.resume(Unit) }, { continuation.resumeWithException(it) })
+                    }
+                }
+                _state.update { it.copy(captureFeedback = it.captureFeedback.capturedPhoto(requestId)) }
+                withContext(Dispatchers.IO) { rawQueue.enqueue(RawJobs.snapshot(snapshot, time)) }
+                queued = true
+                engine.previewFrame { frame ->
+                    if (frame != null && rawQueue.pending.value > 0) _state.update { it.copy(rawPreview = frame) }
+                }
+                _state.update { it.copy(captureFeedback = it.captureFeedback.savedPhoto(requestId)) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { message(e.message ?: "拍照失敗") }
+            finally {
+                if (!queued) file.delete()
+                _state.update {
+                    if (it.captureFeedback.requestId == requestId) it.copy(busy = false, captureFeedback = it.captureFeedback.failedPhoto(requestId)) else it
+                }
+            }
         }
     }
 

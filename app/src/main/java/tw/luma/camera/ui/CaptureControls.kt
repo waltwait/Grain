@@ -35,11 +35,14 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import tw.luma.camera.CameraUiState
 import tw.luma.camera.CaptureMode
+import tw.luma.camera.raw.RawQueue
 import tw.luma.camera.RecordingStatus
 import tw.luma.camera.camera.PhotoPhase
 
@@ -62,7 +65,9 @@ private fun delayedProgress(working: Boolean): Boolean {
 internal fun CameraCaptureButton(state: CameraUiState, onClick: () -> Unit) {
     val video = state.mode == CaptureMode.VIDEO
     val stopping = state.recordingStatus == RecordingStatus.STOPPING
-    val enabled = (state.ready && !state.busy || state.recording) && !stopping
+    // Waiting RAW photos take the phone's memory and storage, so the shutter rests until one has developed.
+    val queueFull = !video && state.rawShot && state.rawPending >= RawQueue.MAX_PENDING
+    val enabled = (state.ready && !state.busy || state.recording) && !stopping && !queueFull
     val scale = remember { Animatable(1f) }
     val motion = motionEnabled()
     var lastRequest by remember { mutableLongStateOf(state.captureFeedback.requestId) }
@@ -90,7 +95,7 @@ internal fun CameraCaptureButton(state: CameraUiState, onClick: () -> Unit) {
             colors = ButtonDefaults.buttonColors(containerColor = if (video) Color(0xFFFF444C) else Color.Transparent,
                 disabledContainerColor = if (video) Color.DarkGray else Color.Transparent)) {
             if (!video) Box(Modifier.fillMaxSize().graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-                .background(if (state.ready) Color.White else Color.DarkGray, CircleShape))
+                .background(if (state.ready && !queueFull) Color.White else Color.DarkGray, CircleShape))
             else when {
                 state.busy || state.recordingStatus == RecordingStatus.STARTING || stopping -> CircularProgressIndicator(Modifier.size(24.dp), color = Color.White)
                 state.recording -> Box(Modifier.size(27.dp).clip(RoundedCornerShape(5.dp)).background(Color.White))
@@ -126,7 +131,8 @@ internal fun ViewfinderCaptureFeedback(capturedId: Long, modifier: Modifier = Mo
 }
 
 @Composable
-internal fun SavedMediaButton(thumbnail: Bitmap?, revision: Long, saving: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun SavedMediaButton(thumbnail: Bitmap?, revision: Long, saving: Boolean, enabled: Boolean,
+    developing: Int = 0, developingPreview: Bitmap? = null, onClick: () -> Unit) {
     val scale = remember { Animatable(1f) }
     val highlight = remember { Animatable(0f) }
     val motion = motionEnabled()
@@ -146,10 +152,12 @@ internal fun SavedMediaButton(thumbnail: Bitmap?, revision: Long, saving: Boolea
     Surface(onClick, enabled = enabled, shape = RoundedCornerShape(12.dp), color = GrainSurfaces.control,
         modifier = Modifier.size(48.dp).testTag("open-gallery").semantics {
             contentDescription = "開啟 Grain 相簿"
-            stateDescription = if (saving) "存檔中" else if (revision > 0) "已儲存" else "相簿"
+            stateDescription = if (developing > 0) "顯影中" else if (saving) "存檔中" else if (revision > 0) "已儲存" else "相簿"
         }) {
         Box(Modifier.fillMaxSize()) {
-            Crossfade(thumbnail, animationSpec = tween(if (motion) 180 else 0), label = "saved-thumbnail",
+            // While RAW photos develop, the viewfinder frame of the last one stands in for the photo still to come.
+            val shown = if (developing > 0) developingPreview ?: thumbnail else thumbnail
+            Crossfade(shown, animationSpec = tween(if (motion) 180 else 0), label = "saved-thumbnail",
                 modifier = Modifier.fillMaxSize().cameraControlRotation().graphicsLayer { scaleX = scale.value; scaleY = scale.value }) { bitmap ->
                 if (bitmap != null) Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize().testTag("saved-thumbnail"), contentScale = ContentScale.Crop)
                 else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CameraGlyph("gallery", Modifier.size(25.dp)) }
@@ -161,6 +169,17 @@ internal fun SavedMediaButton(thumbnail: Bitmap?, revision: Long, saving: Boolea
                         size = Size(size.width - inset * 2, size.height - inset * 2), cornerRadius = CornerRadius(11.dp.toPx()), style = Stroke(1.5.dp.toPx()))
                 }
             }
+            if (developing > 0) {
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .45f)))
+                val ring = Modifier.align(Alignment.Center).size(22.dp).testTag("raw-developing")
+                if (motion) CircularProgressIndicator(ring, color = gold, strokeWidth = 2.dp, trackColor = Color.Transparent)
+                else StaticBusyRing(ring)
+                if (developing > 1) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(16.dp).background(gold, CircleShape)
+                    .testTag("raw-developing-count"), contentAlignment = Alignment.Center) {
+                    Text("$developing", Modifier.cameraControlRotation(), color = MaterialTheme.colorScheme.onPrimary, maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 10.sp), fontWeight = FontWeight.Bold)
+                }
+            }
             if (showProgress) {
                 val progress = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).testTag("media-saving")
                 if (motion) LinearProgressIndicator(progress, color = gold, trackColor = Color.Transparent)
@@ -170,6 +189,14 @@ internal fun SavedMediaButton(thumbnail: Bitmap?, revision: Long, saving: Boolea
             }
         }
     }
+}
+
+/** Beside the film's name: the next photo is developed from RAW. */
+@Composable
+internal fun RawTag(modifier: Modifier = Modifier) {
+    val gold = MaterialTheme.colorScheme.primary
+    Text("RAW", modifier.border(1.2.dp, gold, RoundedCornerShape(5.dp)).padding(horizontal = 4.dp).testTag("raw-tag"),
+        color = gold, maxLines = 1, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
 }
 
 @Composable

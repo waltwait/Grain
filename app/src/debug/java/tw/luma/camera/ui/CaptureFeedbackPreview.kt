@@ -53,7 +53,7 @@ import tw.luma.camera.camera.PhotoPhase
             NativeCameraToolbar(state, Modifier.align(Alignment.TopCenter), panel = {}) { Text("00:00") }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black).padding(horizontal = 22.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    SavedMediaButton(thumbnail, feedback.savedRevision, feedback.phase == PhotoPhase.SAVING, !state.busy, {})
+                    SavedMediaButton(thumbnail, feedback.savedRevision, feedback.phase == PhotoPhase.SAVING, !state.busy) {}
                     CameraCaptureButton(state) { feedback = feedback.startPhoto() }
                     Spacer(Modifier.size(48.dp))
                 }
