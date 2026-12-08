@@ -15,6 +15,12 @@
 - 綠色或洋紅偏移的 RAW（例如螢光燈下）一碰白平衡就跳色：選了色溫後從色溫曲線算起，丟了拍攝時的色偏。現在選色溫時會加回拍攝時的色偏，編輯器的「色偏」仍以拍攝值為 0。
 - 重新顯影時記憶體不足會讓 App 閃退，現在改顯示「預覽暫時無法顯示」。
 - 顯影失敗後，下一張畫面就把訊息清掉，「重試」也只會重畫舊的預覽，要動滑桿才能存檔。現在訊息會留著，「重試」會用同樣的數值重新顯影。
+- 審查的小問題也一併處理：
+  - 切換「濾鏡」「調整」分頁不再重置選中的工具和分組。
+  - RAW 編輯在上傳 GPU 後放掉約 24 MB 的感光值；同時開多張時不再開編輯工作階段。
+  - 相機拍的 RAW 在 EXIF 的 `exposure` 回到 0.0。
+  - 工具列的曝光只顯示「+0.3」。
+  - 裝置測試補上暗部，並新增編輯預覽和一般預覽相同的測試。
 
 ## 未驗證
 
@@ -26,4 +32,5 @@
 - 每個工具的「重設」、「原圖」比較、RAW 標記。
 - 成品與預覽一致、EXIF 備註的數值。
 - 切到別的 App 或被系統回收後的還原；連續開關 RAW 照片十次的記憶體。
-- `androidTest` 裡的 `RawEditSessionDeviceTest`、`PhotoAdjustPanelDeviceTest`、`LutRendererDeviceTest.linearToneFollowsRawTone` 只編譯、未實機。
+- `androidTest` 裡的 `RawEditSessionDeviceTest`（含 `sessionPreviewMatchesThePlainPreview`）、`PhotoAdjustPanelDeviceTest`、`LutRendererDeviceTest.linearToneFollowsRawTone` 只編譯、未實機。
+- 切換分頁保留工具與分組（沒有自動測試，要在手機上看）。
