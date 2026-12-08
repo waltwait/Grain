@@ -21,7 +21,8 @@ import tw.luma.camera.performance.grainTrace
  */
 internal class RawEditSession private constructor(
     private val thread: ExecutorCoroutineDispatcher,
-    private val raw: DngRaw,
+    /** Without its sensor values once they are uploaded to [bayer]. */
+    private var raw: DngRaw,
     private val maxPixels: Int,
     private val aspect: FrameAspect?,
 ) : AutoCloseable {
@@ -60,6 +61,7 @@ internal class RawEditSession private constructor(
     private fun start() {
         val developer = requireNotNull(developer)
         bayer = developer.upload(raw)
+        raw = raw.withoutPixels()
         val (output, crop) = light(RawOptions())
         try {
             val linear = LinearPixels(crop.width, crop.height, developer.readLinear(output, crop))

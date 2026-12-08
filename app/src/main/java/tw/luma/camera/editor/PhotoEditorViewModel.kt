@@ -195,6 +195,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         val revision = ++loadRevision
         _state.update { it.copy(bitmap = null, linear = null, baseLinear = null, linearRaw = null, rawShot = null, loading = true, error = null,
             developError = null) }
+        val sourceCount = _state.value.sources.size
         loadingJob = viewModelScope.launch {
             var candidate = cached
             var accepted = false
@@ -220,10 +221,11 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                     }
                     file
                 }
-                val preview = if (raw) PhotoEditorSource.openRaw(file, aspect).let { s ->
+                // Several photos are only filmed: their RAW previews are developed once and not kept on the GPU.
+                val preview = if (PhotoEditorSource.keepsRawOnGpu(raw, sourceCount)) PhotoEditorSource.openRaw(file, aspect).let { s ->
                     opened = s
-                    EditorPreview(s.preview.base, s.preview.linear)
-                } else withContext(Dispatchers.IO) { PhotoEditorSource.preview(file, false) }
+                    EditorPreview(s.preview.base, s.preview.linear, RawShot(s.preview.kelvin, s.preview.denoise, s.preview.tint))
+                } else withContext(Dispatchers.IO) { PhotoEditorSource.preview(file, raw, aspect) }
                 if (revision != loadRevision) return@launch
                 source = requireNotNull(candidate)
                 sourceRaw = raw
@@ -232,7 +234,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                 savedState["source-raw"] = raw
                 savedState["source-aspect"] = aspect?.name
                 session = opened
-                val shot = opened?.preview?.let { RawShot(it.kelvin, it.denoise, it.tint) }
+                val shot = preview.shot
                 _state.update { it.copy(bitmap = preview.bitmap, linear = preview.linear, baseLinear = preview.linear,
                     linearRaw = preview.linear?.let { RawOptions() }, rawShot = shot, loading = false,
                     selection = it.selection.copy(revision = it.selection.revision + 1, renderedRevision = -1)) }

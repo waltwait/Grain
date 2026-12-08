@@ -87,4 +87,20 @@ class DngReaderTest {
         assertFalse(DngReader.supports(folder.newFile().apply { writeText("not a tiff") }))
         assertTrue(DngReader.supports(write(DngSpec(pixels))))
     }
+
+    @Test fun withoutPixelsKeepsWhatDevelopingNeedsAndLetsTheSensorValuesGo() {
+        val raw = DngReader.read(write(DngSpec(pixels, black = intArrayOf(60, 61, 62, 63))))
+        val light = raw.withoutPixels()
+        assertEquals(0, light.pixels.capacity())
+        assertEquals(raw.width, light.width)
+        assertEquals(raw.height, light.height)
+        assertEquals(raw.cfa, light.cfa)
+        assertArrayEquals(raw.blackLevel, light.blackLevel, 0f)
+        assertEquals(raw.whiteLevel, light.whiteLevel)
+        assertTrue(raw.color === light.color)
+        assertEquals(raw.baselineExposure, light.baselineExposure, 0.0)
+        assertEquals(raw.orientation, light.orientation)
+        assertEquals(raw.iso, light.iso)
+        assertTrue(raw.noiseProfile === light.noiseProfile && raw.warp === light.warp)
+    }
 }

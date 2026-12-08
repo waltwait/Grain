@@ -52,7 +52,11 @@ class DngRaw(
     val warp: WarpRectilinear?,
     /** Direct, native order, row-major, unsigned 16-bit. */
     val pixels: ShortBuffer,
-)
+) {
+    /** The same photo without its sensor values, for keeping once they are on the GPU. */
+    fun withoutPixels() = DngRaw(width, height, cfa, blackLevel, whiteLevel, color, baselineExposure, noiseProfile, orientation, iso,
+        warp, ByteBuffer.allocateDirect(0).asShortBuffer())
+}
 
 class UnsupportedDngException(message: String) : IOException(message)
 

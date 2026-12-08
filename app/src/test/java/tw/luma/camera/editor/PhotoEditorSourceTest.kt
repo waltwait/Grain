@@ -20,4 +20,10 @@ class PhotoEditorSourceTest {
         val foreign = folder.newFile().also { DngTestWriter.write(it, DngSpec(IntArray(48) { 200 + it }, compression = 7)) }
         assertFalse(PhotoEditorSource.rawDng(foreign, "GRAIN_EDIT_20261208_101500_123_original.dng"))
     }
+
+    @Test fun aRawPhotoStaysOnTheGpuOnlyWhenItCanBeAdjusted() {
+        assertTrue(PhotoEditorSource.keepsRawOnGpu(raw = true, sourceCount = 1))
+        assertFalse("Several photos have no 調整 tab", PhotoEditorSource.keepsRawOnGpu(raw = true, sourceCount = 2))
+        assertFalse(PhotoEditorSource.keepsRawOnGpu(raw = false, sourceCount = 1))
+    }
 }
