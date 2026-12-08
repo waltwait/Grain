@@ -73,6 +73,31 @@ class PhotoEditorUiStateTest {
         assertTrue(state.copy(selection = state.selection.copy(savedRaw = RawOptions(denoise = 80))).finished)
     }
 
+    private fun failedDevelop(): PhotoEditorUiState {
+        val bitmap = placeholderBitmap()
+        return PhotoEditorUiState(bitmap = bitmap, linear = light(), linearRaw = RawOptions(),
+            selection = PhotoEditSelection(raw = RawOptions(kelvin = 4200)), developError = "預覽暫時無法顯示",
+            sources = listOf("GRAIN_20261208_101500_123_original.dng"))
+    }
+
+    @Test fun aFailedDevelopStaysOnScreenOverTheOldFrame() {
+        val failed = failedDevelop()
+        // The previous light is still drawn after the failure; that frame must not hide the message.
+        val drawn = failed.presented(failed.bitmap!!, failed.selection.revision)
+        assertEquals(failed.selection.revision, drawn.selection.renderedRevision)
+        assertEquals("預覽暫時無法顯示", drawn.message)
+        assertTrue(drawn.retriesDevelop)
+        assertFalse("The old light is not what would be saved", drawn.canSave)
+    }
+
+    @Test fun retryIsOfferedOnlyWhileTheLightIsBehind() {
+        val failed = failedDevelop()
+        assertFalse(failed.copy(linearRaw = failed.selection.raw).retriesDevelop)
+        assertFalse(failed.copy(developError = null).retriesDevelop)
+        assertNull(failed.copy(developError = null).message)
+        assertEquals("照片未儲存", failed.copy(error = "照片未儲存").message)
+    }
+
     /** android.jar's Bitmap is a stub that cannot be built on the JVM; the editor state only checks it is there. */
     private fun placeholderBitmap(): Bitmap {
         val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)

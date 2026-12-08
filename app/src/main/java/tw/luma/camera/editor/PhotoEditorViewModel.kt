@@ -47,7 +47,18 @@ data class PhotoEditorUiState(
     val linearRaw: RawOptions? = null,
     /** A RAW photo's own white balance and noise reduction; null for a JPEG photo. */
     val rawShot: RawShot? = null,
+    /** Why the latest white balance, tint or noise reduction did not develop; kept until it is tried again. */
+    val developError: String? = null,
 ) {
+    /** What the banner over the preview says: a load, preview or save error first, then a failed development. */
+    val message get() = error ?: developError
+    /** 重試 develops the current values again: the last attempt failed and the light on screen is older than them. */
+    val retriesDevelop get() = developError != null && linear != null && linearRaw != selection.raw
+    /** A frame of [revision] drawn from [frame]. It clears a preview error, not a failed development it does not fix. */
+    fun presented(frame: Bitmap, revision: Long): PhotoEditorUiState =
+        if (bitmap !== frame || selection.revision != revision) this
+        else copy(selection = selection.presented(revision), error = null)
+
     val previewLinear get() = if (selection.comparing) baseLinear else linear
     /** One output per photo and checked filter; more than one is exported as a batch. */
     val jobCount get() = FilterChoice.outputs(sources.size, selection.chosen.size)
@@ -93,8 +104,13 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
     val state = _state.asStateFlow()
     /** The RAW photo on screen, kept on the GPU while it is adjusted. */
     private var session: RawEditSession? = null
-    /** The latest white balance, tint and noise reduction to develop; a newer one replaces one still waiting. */
-    private val rawRequests = MutableStateFlow<Pair<RawEditSession, RawOptions>?>(null)
+    /**
+     * The latest white balance, tint and noise reduction to develop; a newer one replaces one still waiting. [attempt]
+     * makes 重試 a new request even with the same values.
+     */
+    private data class DevelopRequest(val session: RawEditSession, val options: RawOptions, val attempt: Int = 0)
+    private val rawRequests = MutableStateFlow<DevelopRequest?>(null)
+    private var developAttempts = 0
 
     init {
         viewModelScope.launch {
@@ -103,10 +119,12 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                 // A closed session's work is dropped; only this collector being cancelled ends it.
                 attempt { requested.develop(_state.value.rawShot?.develop(options) ?: options) }.fold(
                     onSuccess = { light ->
-                        if (requested === session) _state.update { it.copy(linear = light, linearRaw = options, selection = it.selection.relit()) }
+                        if (requested === session) _state.update {
+                            it.copy(linear = light, linearRaw = options, developError = null, selection = it.selection.relit())
+                        }
                     },
                     onFailure = { error ->
-                        if (requested === session && error !is CancellationException) _state.update { it.copy(error = "預覽暫時無法顯示") }
+                        if (requested === session && error !is CancellationException) _state.update { it.copy(developError = "預覽暫時無法顯示") }
                     })
             }
         }
@@ -175,7 +193,8 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         source = null
         closeSession()
         val revision = ++loadRevision
-        _state.update { it.copy(bitmap = null, linear = null, baseLinear = null, linearRaw = null, rawShot = null, loading = true, error = null) }
+        _state.update { it.copy(bitmap = null, linear = null, baseLinear = null, linearRaw = null, rawShot = null, loading = true, error = null,
+            developError = null) }
         loadingJob = viewModelScope.launch {
             var candidate = cached
             var accepted = false
@@ -219,7 +238,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                     selection = it.selection.copy(revision = it.selection.revision + 1, renderedRevision = -1)) }
                 accepted = true
                 // A restored draft develops the RAW photo again with its own choices.
-                opened?.let { s -> _state.value.selection.raw.takeIf { it != RawOptions() }?.let { rawRequests.value = s to it } }
+                opened?.let { s -> _state.value.selection.raw.takeIf { it != RawOptions() }?.let { rawRequests.value = DevelopRequest(s, it) } }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (revision == loadRevision) {
@@ -298,11 +317,21 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         if (changed) clearBatch()
         _state.update {
             val selection = it.selection.edited(next)
-            it.copy(selection = selection, error = if (selection === it.selection) it.error else null, batch = if (changed) null else it.batch)
+            it.copy(selection = selection, error = if (selection === it.selection) it.error else null, batch = if (changed) null else it.batch,
+                developError = if (next.raw != current.raw) null else it.developError)
         }
         writeDraft(next)
         val open = session
-        if (open != null && next.raw != current.raw) rawRequests.value = open to next.raw
+        if (open != null && next.raw != current.raw) rawRequests.value = DevelopRequest(open, next.raw)
+    }
+
+    /** 重試 after a failed development: the same white balance, tint and noise reduction again. */
+    fun retryDevelop() {
+        val open = session ?: return
+        val state = _state.value
+        if (!state.retriesDevelop) return
+        _state.update { it.copy(developError = null) }
+        rawRequests.value = DevelopRequest(open, state.selection.raw, ++developAttempts)
     }
 
     private fun writeDraft(a: Adjustment) = AdjustDraft.write(a) { key, value -> savedState[key] = value }
@@ -311,12 +340,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         if (_state.value.canEdit) _state.update { it.copy(selection = it.selection.compare(!it.selection.comparing)) }
     }
 
-    fun presented(bitmap: Bitmap, revision: Long) {
-        _state.update {
-            if (it.bitmap !== bitmap || it.selection.revision != revision) it
-            else it.copy(selection = it.selection.presented(revision), error = null)
-        }
-    }
+    fun presented(bitmap: Bitmap, revision: Long) = _state.update { it.presented(bitmap, revision) }
 
     fun previewError(revision: Long, message: String) {
         _state.update { if (revision < 0 || it.selection.revision == revision)

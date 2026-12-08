@@ -80,11 +80,17 @@ private fun EditorPreview(state: PhotoEditorUiState, model: PhotoEditorViewModel
                     Text(if (state.selection.comparing) "濾鏡" else "原圖")
                 }
             }
-            state.error?.let { message ->
+            state.message?.let { message ->
                 Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = .7f)).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { if (state.canSave) model.save(onSaved) else retry++ }, enabled = !state.saving) { Text("重試") }
+                    TextButton(onClick = {
+                        when {
+                            state.retriesDevelop -> model.retryDevelop()
+                            state.canSave -> model.save(onSaved)
+                            else -> retry++
+                        }
+                    }, enabled = !state.saving, modifier = Modifier.testTag("editor-message-retry")) { Text("重試") }
                 }
             }
         } else if (state.loading) CircularProgressIndicator(Modifier.size(28.dp))
