@@ -21,18 +21,18 @@ class PhotoCommentTest {
     }
 
     @Test fun rawCommentStillIndexesTheFilm() {
-        assertEquals("Velvia 50", FilmIndex.filmOf(PhotoComment.raw(filter, 5200, 3, 45), "無濾鏡"))
-        assertEquals("無濾鏡", FilmIndex.filmOf(PhotoComment.raw(FilterSettings(), 5200, 0, 45), "無濾鏡"))
+        assertEquals("Velvia 50", FilmIndex.filmOf(PhotoComment.raw(filter, 5200, 3, 45, edited = false), "無濾鏡"))
+        assertEquals("無濾鏡", FilmIndex.filmOf(PhotoComment.raw(FilterSettings(), 5200, 0, 45, edited = true), "無濾鏡"))
     }
 
-    @Test fun rawCommentRecordsDevelopValues() {
-        val comment = PhotoComment.raw(filter, 5200, 3, 45)
-        assertEquals("LUT=Velvia 50; strength=0.7; input=RAW; encoding=FLOG2; imageEV=0.3; wb=5200K; tint=3; exposure=0.3; highlights=0; shadows=0; denoise=45", comment)
+    @Test fun cameraRawRecordsItsImageEvButNoEditorExposure() {
+        val comment = PhotoComment.raw(filter, 5200, 3, 45, edited = false)
+        assertEquals("LUT=Velvia 50; strength=0.7; input=RAW; encoding=FLOG2; imageEV=0.3; wb=5200K; tint=3; exposure=0.0; highlights=0; shadows=0; denoise=45", comment)
         assertTrue("input=RAW" in comment)
     }
 
     @Test fun rawCommentRecordsTheEditorTone() {
-        val comment = PhotoComment.raw(FilterSettings(brightnessEv = .7f, highlights = -40f, shadows = 25f), 5200, 3, 40)
+        val comment = PhotoComment.raw(FilterSettings(brightnessEv = .7f, highlights = -40f, shadows = 25f), 5200, 3, 40, edited = true)
         assertTrue(comment, "exposure=0.7; highlights=-40; shadows=25" in comment)
     }
 }
