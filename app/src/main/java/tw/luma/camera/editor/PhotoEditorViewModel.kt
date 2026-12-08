@@ -11,7 +11,6 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -101,14 +100,14 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         viewModelScope.launch {
             rawRequests.collect { request ->
                 val (requested, options) = request ?: return@collect
-                try {
-                    val light = requested.develop(_state.value.rawShot?.develop(options) ?: options)
-                    if (requested === session) _state.update { it.copy(linear = light, linearRaw = options, selection = it.selection.relit()) }
-                } catch (error: Exception) {
-                    // A closed session's work is dropped; only this collector being cancelled ends it.
-                    currentCoroutineContext().ensureActive()
-                    if (requested === session && error !is CancellationException) _state.update { it.copy(error = "預覽暫時無法顯示") }
-                }
+                // A closed session's work is dropped; only this collector being cancelled ends it.
+                attempt { requested.develop(_state.value.rawShot?.develop(options) ?: options) }.fold(
+                    onSuccess = { light ->
+                        if (requested === session) _state.update { it.copy(linear = light, linearRaw = options, selection = it.selection.relit()) }
+                    },
+                    onFailure = { error ->
+                        if (requested === session && error !is CancellationException) _state.update { it.copy(error = "預覽暫時無法顯示") }
+                    })
             }
         }
         val cached = savedState.get<String>("source")?.let { path ->
