@@ -40,18 +40,26 @@ data class PhotoEditorUiState(
     val sources: List<String> = emptyList(),
     val previewIndex: Int = 0,
     val batch: PhotoBatchProgress? = null,
+    /** A RAW photo as shot, without any adjustment: what the original comparison shows. */
+    val baseLinear: LinearPixels? = null,
+    /** The development choices [linear] was made with; it may lag behind the selection while a new one develops. */
+    val linearRaw: RawOptions? = null,
+    /** A RAW photo's own white balance and noise reduction; null for a JPEG photo. */
+    val rawShot: RawShot? = null,
 ) {
+    val previewLinear get() = if (selection.comparing) baseLinear else linear
     /** One output per photo and checked filter; more than one is exported as a batch. */
     val jobCount get() = FilterChoice.outputs(sources.size, selection.chosen.size)
     val isBatch get() = jobCount > 1
     val canEdit get() = bitmap != null && !loading && !saving
     val canSave get() = canEdit && !selection.comparing && selection.renderedRevision == selection.revision &&
         (if (isBatch) batch == null || batch.remainingCount > 0 else selection.canSave) &&
-        (selection.selectedId == null || selection.filter.lut != null)
+        (selection.selectedId == null || selection.filter.lut != null) &&
+        (linear == null || linearRaw == selection.raw)
     /** Every chosen photo is exported with the current settings, so there is no draft left to keep. */
     val finished get() = !saving &&
         if (isBatch) batch != null && batch.remainingCount == 0
-        else selection.savedFilter != null && selection.savedFilter == selection.filter
+        else selection.saved
 }
 
 class PhotoEditorViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
@@ -178,7 +186,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                 savedState["source"] = source!!.absolutePath
                 savedState["source-raw"] = raw
                 savedState["source-aspect"] = aspect?.name
-                _state.update { it.copy(bitmap = preview.bitmap, linear = preview.linear, loading = false,
+                _state.update { it.copy(bitmap = preview.bitmap, linear = preview.linear, linearRaw = preview.linear?.let { RawOptions() }, loading = false,
                     selection = it.selection.copy(revision = it.selection.revision + 1, renderedRevision = -1)) }
                 accepted = true
             } catch (cancelled: CancellationException) { throw cancelled }
