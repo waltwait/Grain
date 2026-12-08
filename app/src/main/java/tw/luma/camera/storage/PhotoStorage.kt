@@ -87,7 +87,8 @@ object PhotoStorage {
         val developed = grainTrace("Grain.raw.develop") { RawDevelop.render(source, filter, aspect, raw) }
         val encoded = File.createTempFile("luma-output-", ".jpg", context.cacheDir)
         try {
-            writeJpeg(developed.bitmap, encoded, ExifInterface(source), PhotoComment.raw(filter, developed.kelvin, raw.tint, developed.denoise))
+            writeJpeg(developed.bitmap, encoded, ExifInterface(source), PhotoComment.raw(filter, developed.kelvin, raw.tint, developed.denoise,
+                edited = target == SaveTarget.EDIT))
             return publish(context, encoded, target, time, index, if (saveOriginal) source else null, ImageFormat.DNG)
         } finally {
             encoded.delete()

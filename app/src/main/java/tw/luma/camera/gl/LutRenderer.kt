@@ -29,6 +29,9 @@ data class FilterSettings(
     val encoding: LutEncoding = LutEncoding.SRGB,
     val warmth: Float = 0f,
     val tint: Float = 0f,
+    /** The editor's RAW tone, −100..100 ([RawTone.toneGain]); only linear (RAW) input uses them, so [isNoOp] ignores them. */
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
 ) {
     val isNoOp get() = (lut == null || strength <= 0f) && brightnessEv == 0f && warmth == 0f && tint == 0f
 }
@@ -105,6 +108,8 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
             uniform int uAdjustWhiteBalance;
             // 1: the image holds linear light with sRGB primaries (a RAW development), not sRGB-encoded values.
             uniform int uLinear;
+            // The editor's RAW tone, −100..100; linear input only.
+            uniform float uHighlights, uShadows;
             uniform mat3 uGamut;
             uniform float uSkin, uSkinInside;
             uniform vec4 uSkinRect;
@@ -147,6 +152,13 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
                 vec3 soft = knee + (1.0 - knee) * (1.0 - exp(-max(x - knee, 0.0) / (1.0 - knee)));
                 return mix(x, soft, step(vec3(knee), x));
             }
+            // The same curve as RawTone.toneGain: a factor for linear luminance y, pivoting on mid grey.
+            float toneGain(float y) {
+                float stops = log2(max(y, 1e-6) / ${RawTone.MID_GREY});
+                float s = clamp(-stops / ${RawTone.SHADOW_STOPS}, 0.0, 1.0);
+                float h = clamp(stops / ${RawTone.HIGHLIGHT_STOPS}, 0.0, 1.0);
+                return exp2(${RawTone.TONE_EV} * (uShadows / 100.0 * s * s * (3.0 - 2.0 * s) + uHighlights / 100.0 * h * h * (3.0 - 2.0 * h)));
+            }
             vec3 encodeLog(vec3 v) {
                 v = max(v, vec3(0.0));
                 if (uEncoding == 1) return mix(8.735631 * v + 0.092864, 0.344676 * log(0.555556 * v + 0.009468) / log(10.0) + 0.790453, step(vec3(0.00089), v));
@@ -168,6 +180,7 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
                 vec3 linearLight = vec3(0.0);
                 if (uLinear != 0) {
                     linearLight = original * exp2(uBrightness);
+                    if (uHighlights != 0.0 || uShadows != 0.0) linearLight *= toneGain(dot(linearLight, vec3(0.2126, 0.7152, 0.0722)));
                     if (uAdjustWhiteBalance != 0) linearLight *= uWhiteBalance;
                     adjusted = clamp(encodeSrgb(shoulder(linearLight)), 0.0, 1.0);
                 } else if (uBrightness != 0.0 || uAdjustWhiteBalance != 0) {
@@ -258,6 +271,8 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
             GLES30.glUniform1f(uniform("uRows"), if (n == 0) 1f else ceil(n.toDouble() / columns).toFloat())
             GLES30.glUniform1f(uniform("uStrength"), settings.strength.coerceIn(0f, 1f))
             GLES30.glUniform1f(uniform("uBrightness"), settings.brightnessEv)
+            GLES30.glUniform1f(uniform("uHighlights"), settings.highlights)
+            GLES30.glUniform1f(uniform("uShadows"), settings.shadows)
             GLES30.glUniform1i(uniform("uAdjustWhiteBalance"), if (settings.warmth == 0f && settings.tint == 0f) 0 else 1)
             GLES30.glUniform3fv(uniform("uWhiteBalance"), 1, WhiteBalanceColorMath.gains(settings.warmth, settings.tint), 0)
             GLES30.glUniform1i(uniform("uEncoding"), if (settings.lut == null) 0 else settings.encoding.ordinal)

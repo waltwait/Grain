@@ -41,6 +41,17 @@ class FilterSwitchingTest {
         assertEquals(.25f, switching.select(original, null, a).strength)
     }
 
+    @Test fun switchingFilmKeepsTheAdjustments() {
+        val first = FilterSettings(lut = a.lut, brightnessEv = .5f, warmth = 10f, tint = -5f, highlights = -40f, shadows = 30f)
+        val next = FilterSwitching().select(first, a.id, b)
+        assertSame(b.lut, next.lut)
+        assertEquals(.5f, next.brightnessEv)
+        assertEquals(10f, next.warmth)
+        assertEquals(-5f, next.tint)
+        assertEquals(-40f, next.highlights)
+        assertEquals(30f, next.shadows)
+    }
+
     @Test fun reselectingTheSameFilmKeepsItsCustomEncodingAndStrength() {
         val first = FilterSettings(lut = a.lut, strength = .4f, encoding = LutEncoding.FLOG2C)
         assertSame(first, FilterSwitching().select(first, a.id, a))

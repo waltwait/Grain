@@ -32,49 +32,87 @@ internal class RawDeveloper : AutoCloseable {
         put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0)
     }
 
+    /** One whole-frame RGBA16F image between passes; [texture] belongs to the caller, who deletes it. */
+    class Stage(val texture: Int, val width: Int, val height: Int)
+
     /**
      * [binned] develops a half-size image (each 2×2 block becomes one pixel) for the editor preview; [maxPixels] then
      * caps the output size. Throws when the GPU cannot hold or render the image.
      */
     fun develop(raw: DngRaw, t: RawTransform, denoise: Int, binned: Boolean = false, maxPixels: Int? = null): Output {
-        checkSupport(max(raw.width, raw.height))
-        val sourceWidth = if (binned) raw.width / 2 else raw.width
-        val sourceHeight = if (binned) raw.height / 2 else raw.height
-        val textures = mutableListOf<Int>()
-        fun target(w: Int, h: Int): Int = floatTexture(w, h).also { textures += it }
-        fun release(texture: Int) { GLES30.glDeleteTextures(1, intArrayOf(texture), 0); textures.remove(texture) }
+        var bayer = 0
+        var image: Stage? = null
         try {
-            val bayer = grainTrace("Grain.raw.upload") { bayerTexture(raw) }.also { textures += it }
-            var image = target(sourceWidth, sourceHeight)
-            grainTrace("Grain.raw.demosaic") { runDemosaic(bayer, raw, t, binned, image, sourceWidth, sourceHeight) }
-            release(bayer)
-
-            val params = RawDenoise.params(denoise, if (binned) 2 else 1)
-            if (params.lumaSigma > 0f || params.chromaRadius > 0f) {
-                val rows = target(sourceWidth, sourceHeight)
-                grainTrace("Grain.raw.denoise") {
-                    runDenoiseRows(image, rows, sourceWidth, sourceHeight, params, RawDenoise.noiseModel(raw.noiseProfile))
-                    runDenoiseColumns(rows, image, sourceWidth, sourceHeight, params)
-                }
-                release(rows)
-            }
-
-            val (uprightWidth, uprightHeight) = RawGeometry.uprightSize(raw.orientation, sourceWidth, sourceHeight)
-            val scale = maxPixels?.let { min(1.0, sqrt(it.toDouble() / (uprightWidth.toLong() * uprightHeight))) } ?: 1.0
-            val outWidth = max(1, floor(uprightWidth * scale).toInt())
-            val outHeight = max(1, floor(uprightHeight * scale).toInt())
-            val output = target(outWidth, outHeight)
-            grainTrace("Grain.raw.color") { runColor(image, sourceWidth, sourceHeight, raw, t, output, outWidth, outHeight) }
-            release(image)
-            textures.remove(output)
-            return Output(output, outWidth, outHeight)
-        } catch (e: Throwable) {
-            textures.toList().forEach { release(it) }
-            throw e
+            bayer = upload(raw)
+            image = demosaic(bayer, raw, t, binned)
+            delete(bayer)
+            bayer = 0
+            // In place, so no more than two full-size float textures exist at once.
+            image = denoise(image, raw, denoise, binned, keepInput = false)
+            return color(image, raw, t, maxPixels)
         } finally {
+            if (bayer != 0) delete(bayer)
+            image?.let { delete(it.texture) }
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         }
     }
+
+    /** Checks this GPU can develop [raw] and uploads its sensor values as an integer texture. */
+    fun upload(raw: DngRaw): Int {
+        checkSupport(max(raw.width, raw.height))
+        return grainTrace("Grain.raw.upload") { bayerTexture(raw) }
+    }
+
+    /** Pass A: demosaic (or 2×2 bin) and white balance, from the [upload]ed sensor values. */
+    fun demosaic(bayer: Int, raw: DngRaw, t: RawTransform, binned: Boolean): Stage {
+        val width = if (binned) raw.width / 2 else raw.width
+        val height = if (binned) raw.height / 2 else raw.height
+        val image = floatTexture(width, height)
+        try { grainTrace("Grain.raw.demosaic") { runDemosaic(bayer, raw, t, binned, image, width, height) } }
+        catch (e: Throwable) { delete(image); throw e }
+        finally { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0) }
+        return Stage(image, width, height)
+    }
+
+    /**
+     * Pass B at [strength] (0–100). Returns [input] itself when that filters nothing; otherwise filters into [input]
+     * unless [keepInput], when the result is a new texture and [input] is left as it was.
+     */
+    fun denoise(input: Stage, raw: DngRaw, strength: Int, binned: Boolean, keepInput: Boolean): Stage {
+        val params = RawDenoise.params(strength, if (binned) 2 else 1)
+        if (params.lumaSigma <= 0f && params.chromaRadius <= 0f) return input
+        val rows = floatTexture(input.width, input.height)
+        var output = 0
+        try {
+            output = if (keepInput) floatTexture(input.width, input.height) else input.texture
+            grainTrace("Grain.raw.denoise") {
+                runDenoiseRows(input.texture, rows, input.width, input.height, params, RawDenoise.noiseModel(raw.noiseProfile))
+                runDenoiseColumns(rows, output, input.width, input.height, params)
+            }
+            return Stage(output, input.width, input.height)
+        } catch (e: Throwable) {
+            if (keepInput && output != 0) delete(output)
+            throw e
+        } finally {
+            delete(rows)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        }
+    }
+
+    /** Pass C: colour, lens warp and upright, scaled down to at most [maxPixels]; [input] is left as it was. */
+    fun color(input: Stage, raw: DngRaw, t: RawTransform, maxPixels: Int?): Output {
+        val (uprightWidth, uprightHeight) = RawGeometry.uprightSize(raw.orientation, input.width, input.height)
+        val scale = maxPixels?.let { min(1.0, sqrt(it.toDouble() / (uprightWidth.toLong() * uprightHeight))) } ?: 1.0
+        val outWidth = max(1, floor(uprightWidth * scale).toInt())
+        val outHeight = max(1, floor(uprightHeight * scale).toInt())
+        val output = floatTexture(outWidth, outHeight)
+        try { grainTrace("Grain.raw.color") { runColor(input.texture, input.width, input.height, raw, t, output, outWidth, outHeight) } }
+        catch (e: Throwable) { delete(output); throw e }
+        finally { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0) }
+        return Output(output, outWidth, outHeight)
+    }
+
+    fun delete(texture: Int) = GLES30.glDeleteTextures(1, intArrayOf(texture), 0)
 
     /** The output's linear values, row 0 first, RGBA float, in a direct native-order buffer ready to upload again. */
     /** The [crop] of [output], row 0 being the picture's top as everywhere here. */

@@ -88,4 +88,15 @@ class RawColorTest {
         assertArrayEquals(warm.toLinearSrgb, cool.toLinearSrgb, 0f)
         assertTrue(warm.kelvin < cool.kelvin)
     }
+
+    @Test fun tintOfUndoesTheTintANeutralWasMadeWith() {
+        val color = twoIlluminantCamera()
+        for (kelvin in listOf(2800, 5000, 7500)) for (tint in -50..50 step 10)
+            assertEquals("$kelvin K tint $tint", tint, RawColor.tintOf(color, RawColor.neutral(color, kelvin, tint)))
+    }
+
+    @Test fun aNeutralOnTheTemperatureCurveHasNoTint() {
+        val color = twoIlluminantCamera()
+        assertEquals(0, RawColor.tintOf(color, RawColor.neutral(color, 4300, 0)))
+    }
 }

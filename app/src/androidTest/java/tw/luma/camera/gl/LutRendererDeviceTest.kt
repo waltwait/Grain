@@ -9,7 +9,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import tw.luma.camera.camera.PhotoCrop
 import tw.luma.camera.lut.CubeLut
+import tw.luma.camera.raw.RawTone
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.pow
 
 /** Requires an Android ES3 device. This tests real shaders and readback, not a mocked GL API. */
 @RunWith(AndroidJUnit4::class)
@@ -163,6 +168,33 @@ class LutRendererDeviceTest {
         val output = LutRenderer.apply(input, FilterSettings(lut = lut))
         try { for (y in listOf(0, 1023, 1024)) for (x in listOf(0, 1023, 1024)) assertColor(pixels[y * 1025 + x], output.getPixel(x, y)) }
         finally { input.recycle(); if (output !== input) output.recycle() }
+    }
+
+    /** The shader's highlights and shadows on linear light match [RawTone.toneGain], grey by grey from −4 to +4 stops. */
+    @Test fun linearToneFollowsRawTone() {
+        for ((highlights, shadows) in listOf(-100f to 0f, 0f to 100f, 60f to -60f)) linearTone(highlights, shadows)
+    }
+
+    private fun linearTone(highlights: Float, shadows: Float) = EglCore().use {
+        val greys = FloatArray(9) { .18f * 2f.pow(it - 4) }
+        val pixels = ByteBuffer.allocateDirect(greys.size * 16).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        greys.forEach { pixels.put(floatArrayOf(it, it, it, 1f)) }
+        pixels.position(0)
+        val settings = FilterSettings(highlights = highlights, shadows = shadows)
+        val out = LutRenderer(false).use { renderer ->
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            val texture = LutRenderer.texture(GLES30.GL_TEXTURE_2D)
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, greys.size, 1, 0, GLES30.GL_RGBA, GLES30.GL_FLOAT, pixels)
+            try { renderer.renderTiles(texture, greys.size, 1, PhotoCrop(0, 0, greys.size, 1), settings, linear = true) }
+            finally { GLES30.glDeleteTextures(1, intArrayOf(texture), 0) }
+        }
+        fun encode(v: Float) = if (v <= .0031308f) v * 12.92f else 1.055f * v.pow(1 / 2.4f) - .055f
+        try {
+            greys.forEachIndexed { x, y ->
+                val expected = (encode(RawTone.shoulder(y * RawTone.toneGain(y, highlights, shadows))).coerceIn(0f, 1f) * 255).toInt()
+                assertEquals("highlights $highlights shadows $shadows grey $y", expected.toFloat(), Color.red(out.getPixel(x, 0)).toFloat(), 2f)
+            }
+        } finally { out.recycle() }
     }
 
     /** Draw directly so zero-strength tests exercise the shader rather than photo's no-op path. */
