@@ -30,4 +30,32 @@ class RawToneTest {
         assertEquals(2f * 2f.pow(RawTone.BASE_EXPOSURE_EV), RawTone.exposureScale(1.0), 1e-5f)
         assertEquals(2f.pow(RawTone.BASE_EXPOSURE_EV), RawTone.exposureScale(0.0), 1e-5f)
     }
+
+    @Test fun toneLeavesMidGreyAndZeroSettingsAlone() {
+        for (h in listOf(-100f, 0f, 100f)) for (s in listOf(-100f, 0f, 100f)) assertEquals(1f, RawTone.toneGain(.18f, h, s), 1e-6f)
+        for (y in listOf(.001f, .05f, .18f, 1f, 8f)) assertEquals(1f, RawTone.toneGain(y, 0f, 0f), 1e-6f)
+    }
+
+    @Test fun shadowsMoveOnlyTheDarkEnd() {
+        assertEquals(2.8284f, RawTone.toneGain(.18f / 16, 0f, 100f), 1e-3f) // 4 stops under: the full 1.5 EV
+        assertEquals(.3536f, RawTone.toneGain(.18f / 16, 0f, -100f), 1e-3f)
+        assertEquals(1f, RawTone.toneGain(.18f * 4, 0f, 100f), 1e-6f)
+    }
+
+    @Test fun highlightsMoveOnlyTheBrightEnd() {
+        assertEquals(.3536f, RawTone.toneGain(.18f * 2f.pow(2.5f), -100f, 0f), 1e-3f)
+        assertEquals(1f, RawTone.toneGain(.18f / 4, -100f, 0f), 1e-6f)
+    }
+
+    @Test fun toneNeverReversesBrightness() {
+        for (h in -100..100 step 50) for (s in -100..100 step 50) {
+            var last = 0f
+            for (i in 0..400) {
+                val y = 1e-4f * 2f.pow(i * .05f)
+                val out = y * RawTone.toneGain(y, h.toFloat(), s.toFloat())
+                assertTrue("h=$h s=$s y=$y", out > last)
+                last = out
+            }
+        }
+    }
 }

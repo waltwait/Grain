@@ -27,7 +27,12 @@ class PhotoCommentTest {
 
     @Test fun rawCommentRecordsDevelopValues() {
         val comment = PhotoComment.raw(filter, 5200, 3, 45)
-        assertEquals("LUT=Velvia 50; strength=0.7; input=RAW; encoding=FLOG2; imageEV=0.3; wb=5200K; tint=3; exposure=0.0; highlights=0; shadows=0; denoise=45", comment)
+        assertEquals("LUT=Velvia 50; strength=0.7; input=RAW; encoding=FLOG2; imageEV=0.3; wb=5200K; tint=3; exposure=0.3; highlights=0; shadows=0; denoise=45", comment)
         assertTrue("input=RAW" in comment)
+    }
+
+    @Test fun rawCommentRecordsTheEditorTone() {
+        val comment = PhotoComment.raw(FilterSettings(brightnessEv = .7f, highlights = -40f, shadows = 25f), 5200, 3, 40)
+        assertTrue(comment, "exposure=0.7; highlights=-40; shadows=25" in comment)
     }
 }
