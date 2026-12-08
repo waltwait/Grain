@@ -53,4 +53,21 @@ class RawEditSessionDeviceTest {
         assertThrows(IllegalStateException::class.java) { runBlocking { session.develop(RawOptions()) } }
         Unit
     }
+
+    @Test fun sessionPreviewMatchesThePlainPreview() = runBlocking {
+        // Several photos use RawDevelop.preview, one photo a session: the same photo must look the same either way.
+        val file = dng()
+        val plain = RawDevelop.preview(file, 1_500_000, null)
+        val session = RawEditSession.open(file, 1_500_000, null)
+        try {
+            val kept = session.preview
+            assertEquals(plain.kelvin, kept.kelvin)
+            assertEquals(plain.tint, kept.tint)
+            assertEquals(plain.denoise, kept.denoise)
+            assertEquals(plain.linear.width, kept.linear.width)
+            assertEquals(plain.linear.height, kept.linear.height)
+            for (i in 0 until plain.linear.width * plain.linear.height * 4)
+                assertEquals("value $i", plain.linear.rgba.get(i), kept.linear.rgba.get(i), 1e-3f)
+        } finally { session.close(); plain.base.recycle(); file.delete() }
+    }
 }

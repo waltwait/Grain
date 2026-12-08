@@ -170,13 +170,17 @@ class LutRendererDeviceTest {
         finally { input.recycle(); if (output !== input) output.recycle() }
     }
 
-    /** Draw directly so zero-strength tests exercise the shader rather than photo's no-op path. */
-    @Test fun linearToneFollowsRawTone() = EglCore().use {
+    /** The shader's highlights and shadows on linear light match [RawTone.toneGain], grey by grey from −4 to +4 stops. */
+    @Test fun linearToneFollowsRawTone() {
+        for ((highlights, shadows) in listOf(-100f to 0f, 0f to 100f, 60f to -60f)) linearTone(highlights, shadows)
+    }
+
+    private fun linearTone(highlights: Float, shadows: Float) = EglCore().use {
         val greys = FloatArray(9) { .18f * 2f.pow(it - 4) }
         val pixels = ByteBuffer.allocateDirect(greys.size * 16).order(ByteOrder.nativeOrder()).asFloatBuffer()
         greys.forEach { pixels.put(floatArrayOf(it, it, it, 1f)) }
         pixels.position(0)
-        val settings = FilterSettings(highlights = -100f)
+        val settings = FilterSettings(highlights = highlights, shadows = shadows)
         val out = LutRenderer(false).use { renderer ->
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             val texture = LutRenderer.texture(GLES30.GL_TEXTURE_2D)
@@ -187,12 +191,13 @@ class LutRendererDeviceTest {
         fun encode(v: Float) = if (v <= .0031308f) v * 12.92f else 1.055f * v.pow(1 / 2.4f) - .055f
         try {
             greys.forEachIndexed { x, y ->
-                val expected = (encode(RawTone.shoulder(y * RawTone.toneGain(y, -100f, 0f))).coerceIn(0f, 1f) * 255).toInt()
-                assertEquals("grey $y", expected.toFloat(), Color.red(out.getPixel(x, 0)).toFloat(), 2f)
+                val expected = (encode(RawTone.shoulder(y * RawTone.toneGain(y, highlights, shadows))).coerceIn(0f, 1f) * 255).toInt()
+                assertEquals("highlights $highlights shadows $shadows grey $y", expected.toFloat(), Color.red(out.getPixel(x, 0)).toFloat(), 2f)
             }
         } finally { out.recycle() }
     }
 
+    /** Draw directly so zero-strength tests exercise the shader rather than photo's no-op path. */
     private fun drawSequence(color: Int, settings: List<FilterSettings>): List<Int> = EglCore().use {
         LutRenderer(false).use { renderer ->
             val bitmap = Bitmap.createBitmap(intArrayOf(color), 1, 1, Bitmap.Config.ARGB_8888)
