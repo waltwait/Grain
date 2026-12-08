@@ -24,12 +24,16 @@ object RawTone {
     const val TONE_EV = 1.5f
     /** Shadows act fully this many stops below [MID_GREY], easing in from it. */
     const val SHADOW_STOPS = 4f
-    /** Highlights act fully this many stops above [MID_GREY], easing in from it. */
-    const val HIGHLIGHT_STOPS = 2.5f
+    /**
+     * Highlights act fully this many stops above [MID_GREY], easing in from it. Wide enough that at −100 the brights
+     * keep at least 0.4 stop of contrast per stop, so a sky does not flatten into bands.
+     */
+    const val HIGHLIGHT_STOPS = 3.75f
 
     /**
      * The factor the editor's [highlights] and [shadows] (−100..100) multiply a pixel of linear luminance [y] by.
-     * Each acts only on its own side of mid grey with a smoothstep weight gentle enough that brightness never reverses.
+     * Each acts only on its own side of mid grey with a smoothstep weight gentle enough that
+     * contrast never drops below 0.4 of the original.
      */
     fun toneGain(y: Float, highlights: Float, shadows: Float): Float {
         val stops = log2(max(y, 1e-6f) / MID_GREY)

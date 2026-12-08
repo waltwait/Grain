@@ -43,7 +43,7 @@ class RawToneTest {
     }
 
     @Test fun highlightsMoveOnlyTheBrightEnd() {
-        assertEquals(.3536f, RawTone.toneGain(.18f * 2f.pow(2.5f), -100f, 0f), 1e-3f)
+        assertEquals(.3536f, RawTone.toneGain(.18f * 2f.pow(RawTone.HIGHLIGHT_STOPS), -100f, 0f), 1e-3f)
         assertEquals(1f, RawTone.toneGain(.18f / 4, -100f, 0f), 1e-6f)
     }
 
@@ -56,6 +56,17 @@ class RawToneTest {
                 assertTrue("h=$h s=$s y=$y", out > last)
                 last = out
             }
+        }
+    }
+
+    @Test fun toneKeepsEnoughContrastToAvoidBanding() {
+        // Local contrast in stops out per stop in: where it sinks far below 1, an 8-bit sky shows steps.
+        for (h in -100..100 step 50) for (s in -100..100 step 50) for (i in -80..80) {
+            val stops = i * .1f
+            val y = .18f * 2f.pow(stops)
+            fun out(v: Float) = kotlin.math.log2(v * RawTone.toneGain(v, h.toFloat(), s.toFloat()))
+            val slope = (out(y * 2f.pow(.01f)) - out(y * 2f.pow(-.01f))) / .02f
+            assertTrue("h=$h s=$s at $stops stops: slope $slope", slope >= .38f)
         }
     }
 }
