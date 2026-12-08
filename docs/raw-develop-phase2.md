@@ -4,8 +4,8 @@
 
 ## 已驗證
 
-- 2026-12-08：審查修正後 JVM 測試 436/436、`lintDebug`、`assembleDebugAndroidTest`、CI 腳本測試全部通過；`lintPersonal`、`assemblePersonal` 通過。
-- personal 版（0.8.4／66，分支 `claude/raw-phase2-adjust`，含審查修正）用正式憑證 `e6c756c9…17c8` 簽章、不是 debuggable、含十款富士 LUT，22:57 用 `adb install -r` 裝到 S24（SM-S9210）。
+- 2026-12-08：審查修正與小問題處理後，JVM 測試 439/439、`lintDebug`（0 錯誤）、`assembleDebugAndroidTest`、CI 腳本測試全部通過；`lintPersonal`、`assemblePersonal` 通過。
+- personal 版（0.8.4／66，分支 `claude/raw-phase2-adjust`，含上述修正）用正式憑證 `e6c756c9…17c8` 簽章、不是 debuggable、含十款富士 LUT，23:12 用 `adb install -r` 裝到 S24（SM-S9210）。
 
 ## 審查找到並修正的問題
 
