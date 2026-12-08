@@ -137,6 +137,11 @@ private fun EditorPanel(state: PhotoEditorUiState, entries: List<LutEntry>, mode
     val adjustable = AdjustTools.visible(state.sources.size)
     var tab by rememberSaveable { mutableStateOf(EditorTab.FILTER) }
     val shown = if (adjustable) tab else EditorTab.FILTER
+    // Kept here, not in each tab's body, so going to the other tab and back keeps them.
+    var adjustTool by rememberSaveable { mutableStateOf<String?>(null) }
+    var group by rememberSaveable { mutableStateOf(FilterGroup.initial(entries, selection.selectedId)) }
+    // Only when the picker opens: following every change would pull the group away while the user browses another one.
+    LaunchedEffect(selection.chosen.isEmpty()) { active?.let { group = FilterGroup.of(it) } }
     // Keep horizontal filter gestures inside this panel, even at the carousel's ends.
     Surface(modifier.nestedScroll(EditorHorizontalScroll), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 4.dp)) {
@@ -152,8 +157,8 @@ private fun EditorPanel(state: PhotoEditorUiState, entries: List<LutEntry>, mode
                 if (shown == EditorTab.FILTER) TextButton(onClick = { model.selectLut(null) }, enabled = state.canEdit,
                     modifier = Modifier.heightIn(min = 48.dp).testTag("editor-original").semantics { selected = selection.chosen.isEmpty() }) { Text(NO_FILTER_LABEL) }
             }
-            if (shown == EditorTab.FILTER) EditorFilters(state, entries, model, active)
-            else EditorAdjust(state, model)
+            if (shown == EditorTab.FILTER) EditorFilters(state, entries, model, active, group) { group = it }
+            else EditorAdjust(state, model, adjustTool) { adjustTool = it }
         }
     }
 }
@@ -174,28 +179,25 @@ private fun EditorTabButton(text: String, chosen: Boolean, tag: String, onClick:
 }
 
 @Composable
-private fun EditorAdjust(state: PhotoEditorUiState, model: PhotoEditorViewModel) {
+private fun EditorAdjust(state: PhotoEditorUiState, model: PhotoEditorViewModel, chosenName: String?, onChoose: (String) -> Unit) {
     val shot = state.rawShot
     val tools = AdjustTools.tools(shot)
-    var chosenName by rememberSaveable { mutableStateOf<String?>(null) }
     // Another photo may not have the tool chosen last: start from its first.
     val tool = tools.firstOrNull { it.name == chosenName } ?: tools.first()
     val adjustment = state.selection.adjustment
     PhotoAdjustPanel(tools, tool, AdjustTools.value(tool, adjustment, shot), { AdjustTools.label(it, AdjustTools.value(it, adjustment, shot)) },
         AdjustTools.range(tool, shot), AdjustTools.isDefault(tool, adjustment, shot), state.canEdit,
-        { chosenName = it.name }, { model.adjust(tool, it) }, { model.resetTool(tool) })
+        { onChoose(it.name) }, { model.adjust(tool, it) }, { model.resetTool(tool) })
 }
 
 @Composable
-private fun EditorFilters(state: PhotoEditorUiState, entries: List<LutEntry>, model: PhotoEditorViewModel, active: LutEntry?) {
+private fun EditorFilters(state: PhotoEditorUiState, entries: List<LutEntry>, model: PhotoEditorViewModel, active: LutEntry?,
+    group: FilterGroup, onGroup: (FilterGroup) -> Unit) {
     val selection = state.selection
-    var group by rememberSaveable { mutableStateOf(FilterGroup.initial(entries, selection.selectedId)) }
-    // Only when the picker opens: following every change would pull the group away while the user browses another one.
-    LaunchedEffect(selection.chosen.isEmpty()) { active?.let { group = FilterGroup.of(it) } }
     val visible = remember(entries, group) { group.entries(entries) }
     LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         items(FilterGroup.entries) { item ->
-            FilterChip(item == group, { group = item }, { Text(item.label) }, enabled = state.canEdit, colors = grainChipColors(),
+            FilterChip(item == group, { onGroup(item) }, { Text(item.label) }, enabled = state.canEdit, colors = grainChipColors(),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("editor-group-${item.name}"))
         }
     }
