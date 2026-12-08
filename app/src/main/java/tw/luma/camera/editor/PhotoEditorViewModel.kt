@@ -11,6 +11,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +23,7 @@ import tw.luma.camera.camera.FrameAspect
 import tw.luma.camera.gl.FilterSettings
 import tw.luma.camera.lut.FilterSwitching
 import tw.luma.camera.raw.LinearPixels
+import tw.luma.camera.raw.RawEditSession
 import tw.luma.camera.raw.RawOptions
 import tw.luma.camera.storage.PhotoNames
 import tw.luma.camera.storage.PhotoImportIo
@@ -85,12 +87,30 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
     private val stemBook = StemBook(StemBook.decode(savedState.get<ArrayList<String>>("batch-stems").orEmpty())) {
         savedState["batch-stems"] = ArrayList(StemBook.encode(it))
     }
+    private val restoredDraft = AdjustDraft.read({ savedState.get<Any>(it) }, restoredStrength)
     private val _state = MutableStateFlow(PhotoEditorUiState(selection = PhotoEditSelection(
-        selectedId = savedState["selectedId"], chosen = restoredChosen, filter = FilterSettings(strength = restoredStrength)),
+        selectedId = savedState["selectedId"], chosen = restoredChosen, filter = restoredDraft.filter, raw = restoredDraft.raw),
         sources = restoredSources, previewIndex = restoredIndex, batch = restoreBatch()))
     val state = _state.asStateFlow()
+    /** The RAW photo on screen, kept on the GPU while it is adjusted. */
+    private var session: RawEditSession? = null
+    /** The latest white balance, tint and noise reduction to develop; a newer one replaces one still waiting. */
+    private val rawRequests = MutableStateFlow<Pair<RawEditSession, RawOptions>?>(null)
 
     init {
+        viewModelScope.launch {
+            rawRequests.collect { request ->
+                val (requested, options) = request ?: return@collect
+                try {
+                    val light = requested.develop(options)
+                    if (requested === session) _state.update { it.copy(linear = light, linearRaw = options, selection = it.selection.relit()) }
+                } catch (error: Exception) {
+                    // A closed session's work is dropped; only this collector being cancelled ends it.
+                    currentCoroutineContext().ensureActive()
+                    if (requested === session && error !is CancellationException) _state.update { it.copy(error = "預覽暫時無法顯示") }
+                }
+            }
+        }
         val cached = savedState.get<String>("source")?.let { path ->
             val file = File(path)
             file.takeIf { it.parentFile == cache && it.name.startsWith("edit-") && it.isFile }
@@ -128,6 +148,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         savedState["selectedId"] = null
         savedState.remove<ArrayList<String>>("chosen")
         savedState["strength"] = 1f
+        writeDraft(Adjustment(FilterSettings(), RawOptions()))
         savedState.remove<String>("source")
         savedState["source-uri"] = sources.first()
         load(Uri.parse(sources.first()), null)
@@ -153,15 +174,17 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         loadingJob?.cancel()
         source?.takeUnless { it == cached }?.delete()
         source = null
+        closeSession()
         val revision = ++loadRevision
-        _state.update { it.copy(bitmap = null, linear = null, loading = true, error = null) }
+        _state.update { it.copy(bitmap = null, linear = null, baseLinear = null, linearRaw = null, rawShot = null, loading = true, error = null) }
         loadingJob = viewModelScope.launch {
             var candidate = cached
             var accepted = false
+            var opened: RawEditSession? = null
             try {
                 var raw = sourceRaw
                 var aspect = sourceAspect
-                val preview = withContext(Dispatchers.IO) {
+                val file = withContext(Dispatchers.IO) {
                     val file = candidate ?: File.createTempFile("edit-", ".image", cache).also { candidate = it }
                     if (uri != null) {
                         val activeContext = coroutineContext
@@ -177,8 +200,12 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                         raw = PhotoEditorSource.rawDng(file, name)
                         aspect = if (raw && name != null) PhotoEditorSource.rawAspect(resolver, uri, name) else null
                     }
-                    PhotoEditorSource.preview(file, raw, aspect)
+                    file
                 }
+                val preview = if (raw) PhotoEditorSource.openRaw(file, aspect).let { s ->
+                    opened = s
+                    EditorPreview(s.preview.base, s.preview.linear)
+                } else withContext(Dispatchers.IO) { PhotoEditorSource.preview(file, false) }
                 if (revision != loadRevision) return@launch
                 source = requireNotNull(candidate)
                 sourceRaw = raw
@@ -186,17 +213,28 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                 savedState["source"] = source!!.absolutePath
                 savedState["source-raw"] = raw
                 savedState["source-aspect"] = aspect?.name
-                _state.update { it.copy(bitmap = preview.bitmap, linear = preview.linear, linearRaw = preview.linear?.let { RawOptions() }, loading = false,
+                session = opened
+                val shot = opened?.preview?.let { RawShot(it.kelvin, it.denoise) }
+                _state.update { it.copy(bitmap = preview.bitmap, linear = preview.linear, baseLinear = preview.linear,
+                    linearRaw = preview.linear?.let { RawOptions() }, rawShot = shot, loading = false,
                     selection = it.selection.copy(revision = it.selection.revision + 1, renderedRevision = -1)) }
                 accepted = true
+                // A restored draft develops the RAW photo again with its own choices.
+                opened?.let { s -> _state.value.selection.raw.takeIf { it != RawOptions() }?.let { rawRequests.value = s to it } }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (revision == loadRevision) {
                     savedState.remove<String>("source")
                     _state.update { it.copy(loading = false, error = error.message ?: "照片無法讀取") }
                 }
-            } finally { if (!accepted) candidate?.delete() }
+            } finally { if (!accepted) { candidate?.delete(); opened?.close() } }
         }
+    }
+
+    private fun closeSession() {
+        session?.close()
+        session = null
+        rawRequests.value = null
     }
 
     /** Picks exactly one filter, or none for null; this is also what the "no filter" button does. */
@@ -240,7 +278,35 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         savedState["selectedId"] = id
         savedState["chosen"] = ArrayList(chosen)
         savedState["strength"] = filter.strength
+        writeDraft(_state.value.selection.adjustment)
     }
+
+    /** The 調整 tab's dial. */
+    fun adjust(tool: AdjustTool, value: Float) {
+        val state = _state.value
+        if (state.canEdit) edit(AdjustTools.set(tool, value, state.selection.adjustment, state.rawShot))
+    }
+
+    /** The 調整 tab's 重設: the shot's own white balance and noise reduction, 0 for the rest. */
+    fun resetTool(tool: AdjustTool) {
+        val state = _state.value
+        if (state.canEdit) edit(AdjustTools.reset(tool, state.selection.adjustment, state.rawShot))
+    }
+
+    private fun edit(next: Adjustment) {
+        val current = _state.value.selection
+        val changed = next != current.adjustment
+        if (changed) clearBatch()
+        _state.update {
+            val selection = it.selection.edited(next)
+            it.copy(selection = selection, error = if (selection === it.selection) it.error else null, batch = if (changed) null else it.batch)
+        }
+        writeDraft(next)
+        val open = session
+        if (open != null && next.raw != current.raw) rawRequests.value = open to next.raw
+    }
+
+    private fun writeDraft(a: Adjustment) = AdjustDraft.write(a) { key, value -> savedState[key] = value }
 
     fun compare() {
         if (_state.value.canEdit) _state.update { it.copy(selection = it.selection.compare(!it.selection.comparing)) }
@@ -264,8 +330,8 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         if (!current.canSave) return
         if (current.isBatch) { saveBatch(current, file, onSaved); return }
         val filter = current.selection.filter
-        // Phase one develops every Grain DNG with the shot's own white balance and noise reduction.
-        val raw = if (sourceRaw) RawOptions() else null
+        val chosenRaw = current.selection.raw
+        val raw = if (sourceRaw) chosenRaw else null
         val aspect = sourceAspect.takeIf { sourceRaw }
         _state.update { it.copy(saving = true, error = null) }
         savingJob = viewModelScope.launch {
@@ -273,7 +339,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                 val uri = withContext(Dispatchers.IO) {
                     PhotoStorage.processAndSave(getApplication(), file, filter, SaveTarget.EDIT, aspect = aspect, raw = raw)
                 }
-                _state.update { it.copy(savedUri = uri, selection = it.selection.copy(savedFilter = filter)) }
+                _state.update { it.copy(savedUri = uri, selection = it.selection.copy(savedFilter = filter, savedRaw = chosenRaw)) }
                 onSaved(uri)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { _state.update { it.copy(error = error.message ?: "照片未儲存") } }
@@ -283,6 +349,8 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
 
     private fun saveBatch(current: PhotoEditorUiState, cached: File, onSaved: (Uri) -> Unit) {
         val base = current.selection.filter
+        // One photo filmed twice keeps its adjustments; several photos are developed with their own defaults.
+        val batchRaw = current.selection.rawFor(current.sources.size)
         val chosen = current.selection.chosen
         val filterIds = FilterChoice.jobFilterIds(chosen)
         val filters: Map<String?, FilterSettings> = filterIds.associateWith { id ->
@@ -341,7 +409,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                         val (raw, aspect) = rawSources[job.source] ?: cachedRaw
                         PhotoStorage.processAndSave(app, file, filters.getValue(job.filterId), SaveTarget.EDIT,
                             saveOriginal = job.source !in withOriginal && !PhotoStorage.originalExists(app, SaveTarget.EDIT, time),
-                            time = time, index = number, aspect = aspect, raw = if (raw) RawOptions() else null).toString().also { withOriginal += job.source }
+                            time = time, index = number, aspect = aspect, raw = if (raw) batchRaw else null).toString().also { withOriginal += job.source }
                     }
                 }, { progress ->
                     persistBatch(progress)
@@ -349,7 +417,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
                 })
                 val saved = result.items.lastOrNull { it.status == PhotoBatchStatus.SAVED && it.id !in alreadySaved }?.output?.let(Uri::parse)
                 _state.update { it.copy(savedUri = saved ?: it.savedUri,
-                    selection = if (result.remainingCount == 0) it.selection.copy(savedFilter = base) else it.selection) }
+                    selection = if (result.remainingCount == 0) it.selection.copy(savedFilter = base, savedRaw = batchRaw) else it.selection) }
                 // Refresh the gallery once, rather than for every exported photo.
                 saved?.let(onSaved)
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -419,6 +487,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         if (_state.value.saving) return
         ++loadRevision
         loadingJob?.cancel()
+        closeSession()
         source?.delete()
         source = null
         releaseGrants(ownedGrants.toList())
@@ -432,11 +501,13 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         savedState.remove<String>("selectedId")
         savedState.remove<ArrayList<String>>("chosen")
         savedState.remove<Float>("strength")
+        writeDraft(Adjustment(FilterSettings(), RawOptions()))
         _state.value = PhotoEditorUiState()
     }
 
     override fun onCleared() {
         loadingJob?.cancel()
+        closeSession()
         val file = source
         val grants = ownedGrants.toList()
         val saving = savingJob
