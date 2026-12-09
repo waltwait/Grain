@@ -31,6 +31,10 @@ class RawQueue<T : Any>(
     private val orphan: suspend (File, String) -> T,
     // A folder that does not exist yet reports 0 usable bytes.
     private val usableBytes: () -> Long = { dir.mkdirs(); dir.usableSpace },
+    /** Checks whether [time] was already published before a crash, finishing any missing original copy. */
+    private val adopted: suspend (String, File) -> T? = { _, _ -> null },
+    /** Waits for prerequisites (such as the LUT library) before counting an attempt; false re-queues later. */
+    private val ready: suspend (RawJob) -> Boolean = { true },
 ) {
     sealed interface Event<out T> {
         data class Saved<T>(val uri: T) : Event<T>
@@ -100,12 +104,20 @@ class RawQueue<T : Any>(
         work.trySend(time)
     }
 
-    /** Develops [time]; true when it failed and is to be tried again. */
+    /** Develops [time]; true when it failed or is waiting for prerequisites and is to be tried again. */
     private suspend fun process(time: String): Boolean {
         val dng = dngFile(time)
         if (!dng.exists()) { jobFile(time).delete(); return false }
+        // If a previous run already published the developed photo before the queue files were removed, adopt it instead of duplicating.
+        adopted(time, dng)?.let { uri ->
+            dng.delete()
+            jobFile(time).delete()
+            _events.emit(Event.Saved(uri))
+            return false
+        }
         val job = runCatching { jobFile(time).takeIf { it.isFile }?.readText() }.getOrNull()?.let(RawJob::fromJson)
         if (job == null || job.attempts >= MAX_ATTEMPTS) { keep(dng, time); return false }
+        if (!ready(job)) return true
         val attempt = job.copy(attempts = job.attempts + 1)
         writeJob(attempt)
         try {

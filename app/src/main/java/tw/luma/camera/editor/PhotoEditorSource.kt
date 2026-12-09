@@ -59,9 +59,24 @@ internal object PhotoEditorSource {
     /** A Grain DNG is kept on the GPU for the 調整 tab, which only one photo at a time has. */
     fun keepsRawOnGpu(raw: Boolean, sourceCount: Int): Boolean = raw && AdjustTools.visible(sourceCount)
 
+    /** Tries [primary] first; on failure or OOM (never cancellation), runs [fallback]. */
+    suspend fun <T> tryPrimaryOrFallback(primary: suspend () -> T, fallback: suspend () -> T): T = try {
+        primary()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: OutOfMemoryError) {
+        fallback()
+    } catch (_: Exception) {
+        fallback()
+    }
+
     /** [aspect] crops a Grain DNG from the middle, as its photo was. */
     fun preview(file: File, rawDng: Boolean, aspect: FrameAspect? = null): EditorPreview {
-        if (!rawDng) return EditorPreview(decode(file), null)
+        if (!rawDng) {
+            val bitmap = try { decode(file) }
+            catch (_: OutOfMemoryError) { error("照片無法解碼") }
+            return EditorPreview(bitmap, null)
+        }
         // A DNG this app cannot read, or a GPU that cannot develop it, is a photo that does not open.
         val raw = try { RawDevelop.preview(file, RAW_PREVIEW_PIXELS, aspect) }
         catch (_: Exception) { error("照片無法解碼") }

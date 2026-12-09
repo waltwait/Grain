@@ -121,9 +121,21 @@ object PhotoStorage {
         } catch (e: Throwable) { pending.forEach { runCatching { context.contentResolver.delete(it, null, null) } }; throw e }
     }
 
+    /** Publishes [original] if it is not already in MediaStore; idempotent across retries after a crash. */
+    fun publishOriginal(context: Context, original: File, target: SaveTarget, time: String, originalType: String): Uri {
+        val name = PhotoNames.original(target, time, ImageFormat.extension(originalType))
+        findPublished(context, target, name)?.let { return it }
+        val uri = writePending(context, original, name, target.relativePath, originalType)
+        try { context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null) }
+        catch (e: Throwable) { runCatching { context.contentResolver.delete(uri, null, null) }; throw e }
+        return uri
+    }
+
     /** A RAW photo that could not be developed, kept in the camera album under the plain photo name so it is never lost. */
     fun publishOrphanDng(context: Context, dng: File, time: String): Uri {
-        val uri = writePending(context, dng, PhotoNames.rawOnly(time), SaveTarget.CAMERA.relativePath, ImageFormat.DNG)
+        val name = PhotoNames.rawOnly(time)
+        findPublished(context, SaveTarget.CAMERA, name)?.let { return it }
+        val uri = writePending(context, dng, name, SaveTarget.CAMERA.relativePath, ImageFormat.DNG)
         try { context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null) }
         catch (e: Throwable) { runCatching { context.contentResolver.delete(uri, null, null) }; throw e }
         return uri

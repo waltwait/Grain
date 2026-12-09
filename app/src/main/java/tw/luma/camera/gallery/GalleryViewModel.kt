@@ -31,8 +31,8 @@ import java.io.File
 
 data class GalleryItem(val uri: Uri, val name: String, val video: Boolean, val addedSeconds: Long, val durationMs: Long, val id: Long,
     val original: Uri? = null, val originalName: String? = null) {
-    /** A RAW photo is edited from its DNG original; any other photo from itself. */
-    val editSource: Uri get() = original?.takeIf { originalName?.endsWith(".dng", ignoreCase = true) == true } ?: uri
+    /** A RAW photo's DNG original when present; null for any other photo. */
+    val rawOriginal: Uri? get() = original?.takeIf { originalName?.endsWith(".dng", ignoreCase = true) == true }
 }
 data class GalleryState(val items: List<GalleryItem> = emptyList(), val loading: Boolean = true, val error: String? = null,
     val edits: List<GalleryItem> = emptyList())
@@ -152,8 +152,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         withContext(Dispatchers.IO) {
             ensureActive()
             thumbnails.get(item.uri.toString()) ?: grainTrace("Grain.gallery.thumbnail") {
-                resolver.loadThumbnail(item.uri, Size(256, 256), null).also { thumbnails.put(item.uri.toString(), it) }
-            }
+                try { resolver.loadThumbnail(item.uri, Size(256, 256), null) }
+                catch (e: OutOfMemoryError) { thumbnails.evictAll(); throw IllegalStateException("無法讀取", e) }
+            }.also { thumbnails.put(item.uri.toString(), it) }
         }
     }
 
@@ -168,18 +169,23 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private fun decodePhoto(uri: Uri): Bitmap {
         val mime = resolver.getType(uri)
         if (mime == ImageFormat.DNG) developedDng(uri, mime)?.let { return it }
-        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.setTargetSampleSize(PhotoViewport.sampleSize(info.size.width, info.size.height, 8_000_000))
+        return try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetSampleSize(PhotoViewport.sampleSize(info.size.width, info.size.height, VIEWER_MAX_PIXELS.toLong()))
+            }
+        } catch (e: OutOfMemoryError) {
+            photos.evictAll()
+            throw IllegalStateException("照片無法讀取", e)
         }
     }
 
     /** A DNG Grain can read, developed upright as the editor shows it before any film; null leaves it to the phone. */
-    private fun developedDng(uri: Uri, mime: String): Bitmap? {
+    private fun developedDng(uri: Uri, mime: String): Bitmap? = ViewerDecode.developOrNull(onOutOfMemory = { photos.evictAll() }) {
         val copy = File.createTempFile("view-", ".dng", getApplication<Application>().cacheDir)
         try {
             requireNotNull(resolver.openInputStream(uri)) { "照片無法讀取" }.use { input -> copy.outputStream().use { input.copyTo(it) } }
-            return if (ViewerDecode.developsItself(mime, copy)) RawDevelop.preview(copy, 8_000_000).base else null
+            if (ViewerDecode.developsItself(mime, copy)) RawDevelop.bitmap(copy, VIEWER_MAX_PIXELS) else null
         } finally { copy.delete() }
     }
 
@@ -188,5 +194,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun bitmapCache(bytes: Int) = object : LruCache<String, Bitmap>(bytes) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+
+    private companion object {
+        const val VIEWER_MAX_PIXELS = 8_000_000
     }
 }

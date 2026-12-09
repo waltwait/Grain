@@ -1,6 +1,10 @@
 package tw.luma.camera.editor
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -25,5 +29,15 @@ class PhotoEditorSourceTest {
         assertTrue(PhotoEditorSource.keepsRawOnGpu(raw = true, sourceCount = 1))
         assertFalse("Several photos have no 調整 tab", PhotoEditorSource.keepsRawOnGpu(raw = true, sourceCount = 2))
         assertFalse(PhotoEditorSource.keepsRawOnGpu(raw = false, sourceCount = 1))
+    }
+
+    @Test fun fallsBackOnUnreadablePrimaryButPropagatesCancellation() = runBlocking {
+        assertEquals("primary", PhotoEditorSource.tryPrimaryOrFallback({ "primary" }, { "fallback" }))
+        assertEquals("fallback", PhotoEditorSource.tryPrimaryOrFallback({ throw IllegalStateException("bad dng") }, { "fallback" }))
+        assertEquals("fallback", PhotoEditorSource.tryPrimaryOrFallback({ throw OutOfMemoryError("oom") }, { "fallback" }))
+        assertThrows(CancellationException::class.java) {
+            runBlocking { PhotoEditorSource.tryPrimaryOrFallback({ throw CancellationException("cancelled") }, { "fallback" }) }
+        }
+        Unit
     }
 }

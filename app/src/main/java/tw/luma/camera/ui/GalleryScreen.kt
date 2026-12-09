@@ -292,7 +292,8 @@ internal fun GalleryThumbnail(item: GalleryItem, model: GalleryViewModel, modifi
     LaunchedEffect(item.uri) {
         try { bitmap = model.thumbnail(item) }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { failed = true }
+        catch (_: Exception) { failed = true }
+        catch (_: OutOfMemoryError) { failed = true }
     }
     Box(modifier.background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
         bitmap?.let { Image(remember(it) { it.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = contentScale) }
@@ -334,7 +335,7 @@ private fun GalleryViewer(items: List<GalleryItem>, initialPage: Int, model: Gal
     LaunchedEffect(entries) { editor.setLuts(entries) }
     LaunchedEffect(editing, current.uri) {
         if (current.video) editing = false
-        else if (editing) editor.openForViewer(current.editSource)
+        else if (editing) editor.openForViewer(current.uri, current.rawOriginal)
     }
     val goBack: () -> Unit = {
         if (!editState.saving) {
@@ -346,7 +347,7 @@ private fun GalleryViewer(items: List<GalleryItem>, initialPage: Int, model: Gal
         if (editing) savedTabs.SaveableStateProvider("editor") {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(top = 56.dp, bottom = 64.dp).testTag("photo-editor")) {
                 if (editState.isBatch) PhotoBatchControls(editState, editor, onSaved)
-                PhotoEditorBody(editState, editor, entries, { editor.openForViewer(current.editSource) }, onSaved, Modifier.weight(1f).fillMaxWidth())
+                PhotoEditorBody(editState, editor, entries, { editor.openForViewer(current.uri, current.rawOriginal) }, onSaved, Modifier.weight(1f).fillMaxWidth())
             }
         } else savedTabs.SaveableStateProvider("photo") {
             HorizontalPager(state = pager, userScrollEnabled = !zoomed && !editState.saving,
@@ -387,7 +388,7 @@ private fun GalleryViewer(items: List<GalleryItem>, initialPage: Int, model: Gal
             Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .9f))))
                 .navigationBarsPadding().displayCutoutPadding().padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
                 PhotoEditTabs(editing, !editState.saving && !pager.isScrollInProgress, { next ->
-                    if (next) editor.openForViewer(current.editSource)
+                    if (next) editor.openForViewer(current.uri, current.rawOriginal)
                     editing = next
                     controlsVisible = true
                 }, "viewer-photo-tab", "viewer-edit")
@@ -431,7 +432,8 @@ private fun GalleryPhoto(item: GalleryItem, model: GalleryViewModel, active: Boo
             zoomChanged(scale > 1.01f)
             try { bitmap = model.photo(item); failed = false }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { failed = true }
+            catch (_: Exception) { failed = true }
+            catch (_: OutOfMemoryError) { failed = true }
         } else { scale = 1f; pan = Offset.Zero; bitmap = null }
     }
     BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp)), contentAlignment = Alignment.Center) {

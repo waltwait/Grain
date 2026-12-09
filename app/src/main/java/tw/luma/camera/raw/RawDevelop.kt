@@ -29,12 +29,13 @@ class RawDeveloped(val bitmap: Bitmap, val kelvin: Int, val denoise: Int)
 object RawDevelop {
     /** Full resolution, upright, cropped to [aspect] from the middle, filmed with [filter]. */
     fun render(dng: File, filter: FilterSettings, aspect: FrameAspect?, options: RawOptions): RawDeveloped {
-        val raw = grainTrace("Grain.raw.read") { DngReader.read(dng) }
+        var raw = grainTrace("Grain.raw.read") { DngReader.read(dng) }
         val transform = RawColor.transform(raw.color, RawColor.neutral(raw.color, options.kelvin, options.tint))
         val denoise = options.denoise ?: RawDenoise.defaultStrength(raw.iso)
         val bitmap = EglCore().use {
             RawDeveloper().use { developer ->
                 val output = developer.develop(raw, transform, denoise)
+                raw = raw.withoutPixels()
                 try {
                     val crop = aspect?.centerCrop(output.width, output.height) ?: PhotoCrop(0, 0, output.width, output.height)
                     LutRenderer(false).use { grainTrace("Grain.raw.film") { it.renderTiles(output.texture, output.width, output.height, crop, filter, linear = true) } }
@@ -49,7 +50,7 @@ object RawDevelop {
      * reduction, cropped to [aspect] from the middle.
      */
     fun preview(dng: File, maxPixels: Int, aspect: FrameAspect? = null): RawPreview {
-        val raw = grainTrace("Grain.raw.read") { DngReader.read(dng) }
+        var raw = grainTrace("Grain.raw.read") { DngReader.read(dng) }
         val neutral = RawColor.neutral(raw.color, null, 0)
         val transform = RawColor.transform(raw.color, neutral)
         val tint = RawColor.tintOf(raw.color, neutral)
@@ -57,6 +58,7 @@ object RawDevelop {
         return EglCore().use {
             RawDeveloper().use { developer ->
                 val output = developer.develop(raw, transform, denoise, binned = true, maxPixels = maxPixels)
+                raw = raw.withoutPixels()
                 try {
                     val crop = aspect?.centerCrop(output.width, output.height) ?: PhotoCrop(0, 0, output.width, output.height)
                     val linear = LinearPixels(crop.width, crop.height, developer.readLinear(output, crop))
@@ -64,6 +66,29 @@ object RawDevelop {
                         it.renderTiles(output.texture, output.width, output.height, crop, FilterSettings(), linear = true)
                     }
                     RawPreview(base, linear, transform.kelvin, tint, denoise)
+                } finally { GLES30.glDeleteTextures(1, intArrayOf(output.texture), 0) }
+            }
+        }
+    }
+
+    /**
+     * Half-size upright bitmap (2×2 binned) no larger than [maxPixels], with the shot's own white balance and noise
+     * reduction, without reading a float linear copy back to CPU memory.
+     */
+    fun bitmap(dng: File, maxPixels: Int, aspect: FrameAspect? = null): Bitmap {
+        var raw = grainTrace("Grain.raw.read") { DngReader.read(dng) }
+        val neutral = RawColor.neutral(raw.color, null, 0)
+        val transform = RawColor.transform(raw.color, neutral)
+        val denoise = RawDenoise.defaultStrength(raw.iso)
+        return EglCore().use {
+            RawDeveloper().use { developer ->
+                val output = developer.develop(raw, transform, denoise, binned = true, maxPixels = maxPixels)
+                raw = raw.withoutPixels()
+                try {
+                    val crop = aspect?.centerCrop(output.width, output.height) ?: PhotoCrop(0, 0, output.width, output.height)
+                    LutRenderer(false).use {
+                        it.renderTiles(output.texture, output.width, output.height, crop, FilterSettings(), linear = true)
+                    }
                 } finally { GLES30.glDeleteTextures(1, intArrayOf(output.texture), 0) }
             }
         }

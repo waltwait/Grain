@@ -81,6 +81,19 @@ class RawDevelopDeviceTest {
         } finally { preview.base.recycle(); file.delete() }
     }
 
+    @Test fun bitmapMatchesPreviewBase() {
+        val file = dng(64, 48)
+        val preview = RawDevelop.preview(file, 600)
+        val bitmap = RawDevelop.bitmap(file, 600)
+        try {
+            assertEquals(preview.base.width, bitmap.width)
+            assertEquals(preview.base.height, bitmap.height)
+            for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+                assertEquals("($x, $y)", preview.base.getPixel(x, y), bitmap.getPixel(x, y))
+            }
+        } finally { preview.base.recycle(); bitmap.recycle(); file.delete() }
+    }
+
     @Test fun linearModeOffMatchesTodayBitForBit() {
         val size = 48
         val input = Bitmap.createBitmap(IntArray(size * size) { Color.rgb(it % size * 5, it / size * 5, (it * 7) % 256) }, size, size, Bitmap.Config.ARGB_8888)

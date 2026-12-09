@@ -2,6 +2,7 @@ package tw.luma.camera.raw
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -15,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import tw.luma.camera.lut.CubeLut
 import tw.luma.camera.lut.LutEncoding
 import java.io.File
 
@@ -227,5 +229,109 @@ class RawQueueTest {
         gate.complete(Unit)
         runCurrent()
         assertEquals(listOf("t1"), h.developed)
+    }
+
+    @Test fun adoptedPhotoSkipsDevelopAndDeletesFiles() = runTest {
+        val dir = folder.newFolder()
+        val developed = mutableListOf<String>()
+        val kept = mutableListOf<String>()
+        val events = mutableListOf<RawQueue.Event<String>>()
+        val queue = RawQueue(dir, backgroundScope,
+            develop = { job, _ -> developed += job.time; job.time },
+            orphan = { _, time -> kept += time; "kept-$time" },
+            adopted = { time, _ -> "adopted-$time" })
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { queue.events.toList(events) }
+        queue.dngFile("t1").writeText("dng")
+        File(dir, "t1.json").writeText(job("t1").toJson())
+        queue.resume()
+        runCurrent()
+        assertTrue(developed.isEmpty())
+        assertTrue(kept.isEmpty())
+        assertEquals(listOf<RawQueue.Event<String>>(RawQueue.Event.Saved("adopted-t1")), events)
+        assertTrue(dir.listFiles()!!.isEmpty())
+        assertEquals(0, queue.pending.value)
+    }
+
+    @Test fun adoptedPhotoRescuesEvenAfterMaxAttemptsOrMissingJob() = runTest {
+        val dir = folder.newFolder()
+        val kept = mutableListOf<String>()
+        val events = mutableListOf<RawQueue.Event<String>>()
+        val queue = RawQueue(dir, backgroundScope,
+            develop = { job, _ -> job.time },
+            orphan = { _, time -> kept += time; "kept-$time" },
+            adopted = { time, _ -> "adopted-$time" })
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { queue.events.toList(events) }
+        queue.dngFile("t1").writeText("dng")
+        File(dir, "t1.json").writeText(job("t1").copy(attempts = RawQueue.MAX_ATTEMPTS).toJson())
+        queue.dngFile("t2").writeText("dng") // Missing json
+        queue.resume()
+        runCurrent()
+        assertTrue(kept.isEmpty())
+        assertEquals(listOf<RawQueue.Event<String>>(RawQueue.Event.Saved("adopted-t1"), RawQueue.Event.Saved("adopted-t2")), events)
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun waitingUntilReadyDoesNotCountAnAttempt() = runTest {
+        val dir = folder.newFolder()
+        val gate = CompletableDeferred<Unit>()
+        val developed = mutableListOf<String>()
+        val queue = RawQueue(dir, backgroundScope,
+            develop = { job, _ -> developed += job.time; job.time },
+            orphan = { _, time -> time },
+            ready = { gate.await(); true })
+        queue.captureFile("t1").writeText("dng")
+        queue.enqueue(job("t1"))
+        runCurrent()
+        assertTrue(developed.isEmpty())
+        assertEquals("Waiting for ready must not count an attempt", 0, RawJob.fromJson(File(dir, "t1.json").readText())!!.attempts)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("t1"), developed)
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun notReadyRetriesLaterWithoutBurningAttemptsAndUnblocksNextJob() = runTest {
+        val dir = folder.newFolder()
+        val developed = mutableListOf<String>()
+        var filmReady = false
+        val queue = RawQueue(dir, backgroundScope,
+            develop = { job, _ -> developed += job.time; job.time },
+            orphan = { _, time -> time },
+            ready = { job -> job.lutId == null || filmReady })
+        // t1 needs a film that is not ready yet; t2 has no film.
+        queue.dngFile("t1").writeText("dng"); File(dir, "t1.json").writeText(job("t1").copy(lutId = "film").toJson())
+        queue.dngFile("t2").writeText("dng"); File(dir, "t2.json").writeText(job("t2").toJson())
+        queue.resume()
+        runCurrent()
+        assertEquals("Plain photo must not block behind missing film", listOf("t2"), developed)
+        assertEquals(0, RawJob.fromJson(File(dir, "t1.json").readText())!!.attempts)
+
+        // Repeat timeouts do not burn t1 into an orphan.
+        repeat(4) {
+            advanceTimeBy(RawQueue.RETRY_DELAY_MS)
+            runCurrent()
+        }
+        assertEquals(0, RawJob.fromJson(File(dir, "t1.json").readText())!!.attempts)
+        assertTrue(queue.dngFile("t1").exists())
+
+        filmReady = true
+        advanceTimeBy(RawQueue.RETRY_DELAY_MS)
+        runCurrent()
+        assertEquals(listOf("t2", "t1"), developed)
+        assertTrue(dir.listFiles()!!.isEmpty())
+        assertEquals(0, queue.pending.value)
+    }
+
+    @Test fun awaitLutsSkipsWaitWithoutFilterAndTimesOutWithFilter() = runTest {
+        val luts = MutableStateFlow<((String) -> CubeLut?)?>(null)
+        assertTrue("No-filter photo returns immediately without LUTs", awaitLuts(null, luts, timeoutMs = 1_000L))
+        assertFalse("Filmed photo times out when LUTs stay null", awaitLuts("fuji", luts, timeoutMs = 500L))
+
+        val resolve: (String) -> CubeLut? = { null }
+        backgroundScope.launch {
+            kotlinx.coroutines.delay(200L)
+            luts.value = resolve
+        }
+        assertTrue("Filmed photo resumes as soon as LUTs arrive", awaitLuts("fuji", luts, timeoutMs = 1_000L))
     }
 }

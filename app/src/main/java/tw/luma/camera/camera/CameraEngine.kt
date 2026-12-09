@@ -76,6 +76,8 @@ class CameraEngine(
 ) : AutoCloseable {
     private val main = ContextCompat.getMainExecutor(context)
     private val delays = android.os.Handler(android.os.Looper.getMainLooper())
+    private val bindDelaysToken = Any()
+    private val pendingCaptureTimeouts = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
     // Recording together, both cameras report capture results; only this one, the big picture, drives the controls.
     @Volatile private var dualMainId: String? = null
     // Where the front camera sits while recording together, and whether its skin is softened there.
@@ -129,7 +131,7 @@ class CameraEngine(
         photoFromFrame = false
         frontArea = null
         processor.skin = null
-        delays.removeCallbacksAndMessages(null)
+        delays.removeCallbacksAndMessages(bindDelaysToken)
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             if (!closed && token == generation) {
@@ -247,7 +249,7 @@ class CameraEngine(
         delays.postDelayed({
             if (!closed && token == generation && processor.frames == drawn &&
                 lifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onDualFailed()
-        }, 5_000)
+        }, bindDelaysToken, 5_000)
     }
 
     private fun captureResult(request: CaptureRequest, result: TotalCaptureResult, now: Long) {
@@ -454,15 +456,51 @@ class CameraEngine(
             val spare = runCatching { File.createTempFile("capture-", if (raw) ".jpg" else ".dng", context.cacheDir) }
                 .getOrElse { callback(Result.failure(it)); return }
             val (dng, jpeg) = if (raw) file to spare else spare to file
-            val pair = PairedCapture(if (raw) android.graphics.ImageFormat.RAW_SENSOR else android.graphics.ImageFormat.JPEG)
+            val pair = PairedCapture<ImageCaptureException>(if (raw) android.graphics.ImageFormat.RAW_SENSOR else android.graphics.ImageFormat.JPEG)
+            lateinit var timeout: Runnable
+            timeout = Runnable {
+                pendingCaptureTimeouts.remove(timeout)
+                val action = pair.timeout()
+                if (action is PairedCapture.Action.Failed) {
+                    spare.delete()
+                    file.delete()
+                    callback(Result.failure(action.error))
+                }
+            }
+            fun cancelTimeout() {
+                delays.removeCallbacks(timeout)
+                pendingCaptureTimeouts.remove(timeout)
+            }
             capture.takePicture(ImageCapture.OutputFileOptions.Builder(dng).build(), ImageCapture.OutputFileOptions.Builder(jpeg).build(), executor,
                 object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                        if (pair.saved(result.imageFormat)) callback(Result.success(latest)) else spare.delete()
+                        when (val action = pair.saved(result.imageFormat)) {
+                            PairedCapture.Action.Succeeded -> { cancelTimeout(); callback(Result.success(latest)) }
+                            PairedCapture.Action.DeleteSpare -> spare.delete()
+                            PairedCapture.Action.DiscardWanted -> file.delete()
+                            is PairedCapture.Action.Failed -> {
+                                cancelTimeout(); spare.delete(); file.delete()
+                                callback(Result.failure(action.error))
+                            }
+                            PairedCapture.Action.WaitForSecond, PairedCapture.Action.Ignore -> Unit
+                        }
                     }
                     override fun onError(exception: ImageCaptureException) {
-                        spare.delete()
-                        if (pair.failed()) callback(Result.failure(exception))
+                        val perFile = exception.imageCaptureError == ImageCapture.ERROR_FILE_IO ||
+                            exception.imageCaptureError == ImageCapture.ERROR_UNKNOWN
+                        when (val action = pair.failed(exception, perFile)) {
+                            PairedCapture.Action.WaitForSecond -> {
+                                spare.delete()
+                                pendingCaptureTimeouts.add(timeout)
+                                delays.postDelayed(timeout, 5_000L)
+                            }
+                            is PairedCapture.Action.Failed -> {
+                                cancelTimeout(); spare.delete(); file.delete()
+                                callback(Result.failure(action.error))
+                            }
+                            PairedCapture.Action.DeleteSpare -> spare.delete()
+                            PairedCapture.Action.Succeeded, PairedCapture.Action.DiscardWanted, PairedCapture.Action.Ignore -> Unit
+                        }
                     }
                 })
             return
@@ -516,7 +554,21 @@ class CameraEngine(
         delays.postDelayed({ finish(Result.failure(IllegalStateException("畫面沒有更新，請再拍一次"))) }, 3_000)
     }
 
-    override fun close() { closed = true; generation++; delays.removeCallbacksAndMessages(null); recording?.stop(); provider?.unbindAll(); camera = null; imageCapture = null; videoCapture = null; processor.close() }
+    override fun close() {
+        closed = true
+        generation++
+        for (timeout in pendingCaptureTimeouts.toList()) {
+            delays.removeCallbacks(timeout)
+            timeout.run()
+        }
+        delays.removeCallbacksAndMessages(null)
+        recording?.stop()
+        provider?.unbindAll()
+        camera = null
+        imageCapture = null
+        videoCapture = null
+        processor.close()
+    }
 }
 
 enum class FocusOutcome { FOCUSED, NOT_FOCUSED, METERED, UNAVAILABLE }

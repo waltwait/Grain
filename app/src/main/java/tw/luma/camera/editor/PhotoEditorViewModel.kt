@@ -156,6 +156,10 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
             _state.update { it.copy(error = error.message) }
             return
         }
+        beginOpen(sources)
+    }
+
+    private fun beginOpen(sources: List<String>, viewerUri: Uri? = null, fallback: Uri? = null) {
         updateGrants(sources)
         switching = FilterSwitching()
         clearBatch()
@@ -168,7 +172,8 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         writeDraft(Adjustment(FilterSettings(), RawOptions()))
         savedState.remove<String>("source")
         savedState["source-uri"] = sources.first()
-        load(Uri.parse(sources.first()), null)
+        if (viewerUri != null) savedState["viewer-uri"] = viewerUri.toString() else savedState.remove<String>("viewer-uri")
+        load(Uri.parse(sources.first()), null, fallback)
     }
 
     fun preview(index: Int) {
@@ -181,13 +186,24 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         load(Uri.parse(current.sources[index]), null)
     }
 
-    fun openForViewer(uri: Uri) {
-        if (savedState.get<String>("source-uri") == uri.toString() &&
+    fun openForViewer(uri: Uri, rawOriginal: Uri? = null) {
+        if (_state.value.saving) return
+        if ((savedState.get<String>("viewer-uri") == uri.toString() || savedState.get<String>("source-uri") == uri.toString()) &&
             (_state.value.loading || source != null)) return
-        open(uri)
+        val primary = rawOriginal ?: uri
+        beginOpen(listOf(primary.toString()), viewerUri = uri, fallback = uri.takeIf { rawOriginal != null })
     }
 
-    private fun load(uri: Uri?, cached: File?) {
+    private class LoadedSource(
+        val file: File,
+        val uri: Uri?,
+        val raw: Boolean,
+        val aspect: FrameAspect?,
+        val preview: EditorPreview,
+        val session: RawEditSession?,
+    )
+
+    private fun load(uri: Uri?, cached: File?, fallback: Uri? = null) {
         loadingJob?.cancel()
         source?.takeUnless { it == cached }?.delete()
         source = null
@@ -197,57 +213,84 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
             developError = null) }
         val sourceCount = _state.value.sources.size
         loadingJob = viewModelScope.launch {
-            var candidate = cached
+            var loaded: LoadedSource? = null
             var accepted = false
-            var opened: RawEditSession? = null
             try {
-                var raw = sourceRaw
-                var aspect = sourceAspect
-                val file = withContext(Dispatchers.IO) {
-                    val file = candidate ?: File.createTempFile("edit-", ".image", cache).also { candidate = it }
-                    if (uri != null) {
-                        val activeContext = coroutineContext
-                        requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "照片無法讀取" }.use { input ->
-                            file.outputStream().use { output -> PhotoImportIo.copy(input, output) { activeContext.ensureActive() } }
-                        }
-                    }
-                    ensureActive()
-                    // A photo restored from its cached copy keeps what was found when it was opened.
-                    if (uri != null) {
-                        val resolver = getApplication<Application>().contentResolver
-                        val name = PhotoEditorSource.displayName(resolver, uri)
-                        raw = PhotoEditorSource.rawDng(file, name)
-                        aspect = if (raw && name != null) PhotoEditorSource.rawAspect(resolver, uri, name) else null
-                    }
-                    file
-                }
-                // Several photos are only filmed: their RAW previews are developed once and not kept on the GPU.
-                val preview = if (PhotoEditorSource.keepsRawOnGpu(raw, sourceCount)) PhotoEditorSource.openRaw(file, aspect).let { s ->
-                    opened = s
-                    EditorPreview(s.preview.base, s.preview.linear, RawShot(s.preview.kelvin, s.preview.denoise, s.preview.tint))
-                } else withContext(Dispatchers.IO) { PhotoEditorSource.preview(file, raw, aspect) }
+                loaded = if (fallback != null && uri != null) PhotoEditorSource.tryPrimaryOrFallback(
+                    primary = { loadOne(uri, null, sourceCount, requireRaw = true) },
+                    fallback = { loadOne(fallback, null, sourceCount, requireRaw = false) },
+                ) else loadOne(uri, cached, sourceCount, requireRaw = false)
                 if (revision != loadRevision) return@launch
-                source = requireNotNull(candidate)
-                sourceRaw = raw
-                sourceAspect = aspect
-                savedState["source"] = source!!.absolutePath
-                savedState["source-raw"] = raw
-                savedState["source-aspect"] = aspect?.name
-                session = opened
-                val shot = preview.shot
-                _state.update { it.copy(bitmap = preview.bitmap, linear = preview.linear, baseLinear = preview.linear,
-                    linearRaw = preview.linear?.let { RawOptions() }, rawShot = shot, loading = false,
+                if (loaded.uri != null && loaded.uri != uri) {
+                    val resolved = loaded.uri.toString()
+                    savedState["sources"] = ArrayList(listOf(resolved))
+                    savedState["source-uri"] = resolved
+                    _state.update { it.copy(sources = listOf(resolved)) }
+                }
+                source = loaded.file
+                sourceRaw = loaded.raw
+                sourceAspect = loaded.aspect
+                savedState["source"] = loaded.file.absolutePath
+                savedState["source-raw"] = loaded.raw
+                savedState["source-aspect"] = loaded.aspect?.name
+                session = loaded.session
+                val shot = loaded.preview.shot
+                _state.update { it.copy(bitmap = loaded.preview.bitmap, linear = loaded.preview.linear, baseLinear = loaded.preview.linear,
+                    linearRaw = loaded.preview.linear?.let { RawOptions() }, rawShot = shot, loading = false,
                     selection = it.selection.copy(revision = it.selection.revision + 1, renderedRevision = -1)) }
                 accepted = true
                 // A restored draft develops the RAW photo again with its own choices.
-                opened?.let { s -> _state.value.selection.raw.takeIf { it != RawOptions() }?.let { rawRequests.value = DevelopRequest(s, it) } }
+                loaded.session?.let { s -> _state.value.selection.raw.takeIf { it != RawOptions() }?.let { rawRequests.value = DevelopRequest(s, it) } }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (revision == loadRevision) {
                     savedState.remove<String>("source")
                     _state.update { it.copy(loading = false, error = error.message ?: "照片無法讀取") }
                 }
-            } finally { if (!accepted) { candidate?.delete(); opened?.close() } }
+            } catch (_: OutOfMemoryError) {
+                if (revision == loadRevision) {
+                    savedState.remove<String>("source")
+                    _state.update { it.copy(loading = false, error = "照片無法解碼") }
+                }
+            } finally { if (!accepted) { loaded?.file?.delete(); loaded?.session?.close() } }
+        }
+    }
+
+    private suspend fun loadOne(uri: Uri?, cached: File?, sourceCount: Int, requireRaw: Boolean): LoadedSource {
+        var candidate = cached
+        var opened: RawEditSession? = null
+        try {
+            var raw = sourceRaw
+            var aspect = sourceAspect
+            val file = withContext(Dispatchers.IO) {
+                val file = candidate ?: File.createTempFile("edit-", ".image", cache).also { candidate = it }
+                if (uri != null) {
+                    val activeContext = coroutineContext
+                    requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "照片無法讀取" }.use { input ->
+                        file.outputStream().use { output -> PhotoImportIo.copy(input, output) { activeContext.ensureActive() } }
+                    }
+                }
+                ensureActive()
+                // A photo restored from its cached copy keeps what was found when it was opened.
+                if (uri != null) {
+                    val resolver = getApplication<Application>().contentResolver
+                    val name = PhotoEditorSource.displayName(resolver, uri)
+                    raw = PhotoEditorSource.rawDng(file, name)
+                    if (requireRaw && !raw) error("照片無法解碼")
+                    aspect = if (raw && name != null) PhotoEditorSource.rawAspect(resolver, uri, name) else null
+                }
+                file
+            }
+            // Several photos are only filmed: their RAW previews are developed once and not kept on the GPU.
+            val preview = if (PhotoEditorSource.keepsRawOnGpu(raw, sourceCount)) PhotoEditorSource.openRaw(file, aspect).let { s ->
+                opened = s
+                EditorPreview(s.preview.base, s.preview.linear, RawShot(s.preview.kelvin, s.preview.denoise, s.preview.tint))
+            } else withContext(Dispatchers.IO) { PhotoEditorSource.preview(file, raw, aspect) }
+            return LoadedSource(file, uri, raw, aspect, preview, opened)
+        } catch (error: Throwable) {
+            candidate?.delete()
+            opened?.close()
+            throw error
         }
     }
 
@@ -524,6 +567,7 @@ class PhotoEditorViewModel(application: Application, private val savedState: Sav
         savedState.remove<Int>("preview-index")
         savedState.remove<String>("source")
         savedState.remove<String>("source-uri")
+        savedState.remove<String>("viewer-uri")
         savedState.remove<String>("selectedId")
         savedState.remove<ArrayList<String>>("chosen")
         savedState.remove<Float>("strength")
