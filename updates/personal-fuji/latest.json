@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "packageName": "tw.luma.camera",
-  "versionName": "0.8.5",
-  "versionCode": 67,
+  "versionName": "0.8.6",
+  "versionCode": 68,
   "minSdk": 29,
   "channel": "personal-fuji",
   "bundledFujiCount": 10,
-  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.5/Grain-0.8.5-personal-fuji.apk",
-  "apkSize": 15481244,
-  "apkSha256": "7c41f9f0667006510126d3448164a081266a6d99bc3d89e5f9f6b25d62b5c779",
+  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.6/Grain-0.8.6-personal-fuji.apk",
+  "apkSize": 15497624,
+  "apkSha256": "78668ba2f479bfe9bc1fa86e09472207774a0e478a76c80b1080173a9637fba9",
   "signingCertificateSha256": "e6c756c9525fbdad8035a1beb79eed96eb53243e9b537e3be94ab46c0c1217c8",
-  "notes": "- 照片編輯器新增「調整」分頁，一次調一張照片。RAW 照片可調白平衡、色偏、曝光、亮部、暗部和降噪；一般照片可調曝光、冷暖和色偏。每一項都能回到照片本來的值，儲存時用同一組數值；App 中途被系統關掉，調整中的內容會保留。\n- 在相簿滑過 RAW 照片更省記憶體，不再因記憶體不足而閉退；手機這邊顯影失敗時，會改用系統解碼器顯示。\n- 從相簿編輯 RAW 照片時，如果 DNG 讀不了，會改編輯顯影好的 JPG，不再顯示「照片無法讀取」。\n- RAW 顯影中途被關掉再開啟，不會再多出「(1)」的重複照片或原始檔。\n- 拍 RAW 時，同時存下的備用 JPG 寫入失敗，不會再讓整張被當成拍照失敗。\n- 沒套濾鏡的 RAW 照片不必等濾鏡載入就能顯影；濾鏡載入太慢時，不會把顯影次數用完而存成未顯影的 DNG。"
+  "notes": "- 修正拍 RAW 時成品比取景畫面暗、顏色比較淡：RAW 的成品 JPG 現在用相機同時拍下的那張照片套底片，跟拍照時畫面上看到的一樣；`_original.dng` 照樣存下，在編輯器調白平衡、亮暗部時才從 DNG 重新顯影。\n- 拍 RAW 不必再等背景顯影，按下快門後成品馬上出現在相簿。"
 }
