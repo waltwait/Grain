@@ -36,10 +36,12 @@ object PhotoStorage {
      * caller says by passing [saveOriginal] = false together with a [time] it has used before. An [aspect] cuts the
      * edited photo from the middle of the upright source, as iOS does; the original keeps the whole frame.
      * With [raw], [source] is a Grain DNG: the photo is developed from it and the original is the DNG itself.
+     * With [dngOriginal], [source] is the JPEG the camera took with that DNG: the photo is filmed from the JPEG, as the
+     * viewfinder showed it, and the DNG is kept as the original instead of the JPEG.
      */
     fun processAndSave(context: Context, source: File, filter: FilterSettings, target: SaveTarget,
         saveOriginal: Boolean = target.alwaysSaveOriginal, time: String = timeStamp(), index: Int = 1, aspect: FrameAspect? = null,
-        raw: RawOptions? = null): Uri {
+        raw: RawOptions? = null, dngOriginal: File? = null): Uri {
         if (raw != null) return saveRaw(context, source, filter, target, saveOriginal, time, index, aspect, raw)
         val exif = ExifInterface(source)
         val options = BitmapFactory.Options().apply {
@@ -73,6 +75,7 @@ object PhotoStorage {
             }
             filtered = grainTrace("Grain.photo.filter") { LutRenderer.apply(oriented, filter) }
             writeJpeg(filtered, encoded, exif, PhotoComment.jpeg(filter))
+            if (dngOriginal != null) return publish(context, encoded, target, time, index, dngOriginal, ImageFormat.DNG)
             return publish(context, encoded, target, time, index, if (saveOriginal) source else null, ImageFormat.mimeType(sourceType))
         } finally {
             encoded.delete()

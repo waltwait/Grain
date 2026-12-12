@@ -353,8 +353,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * The shutter is free again once the DNG is written; the queue develops it with the film and settings of [snapshot].
-     * A full queue leaves the shutter dimmed, so only a full phone is worth a word.
+     * The photo is filmed from the JPEG the camera takes with the DNG, so it looks as the viewfinder did, and the DNG is
+     * kept as its original for the editor to develop. Without that JPEG, the queue develops the DNG with the film and
+     * settings of [snapshot], and the shutter is free once the DNG is written. A full queue leaves the shutter dimmed,
+     * so only a full phone is worth a word.
      */
     private fun takeRawPhoto(engine: CameraEngine, snapshot: CameraUiState) {
         if (!rawQueue.canAccept()) {
@@ -367,13 +369,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val file = rawQueue.captureFile(time)
         viewModelScope.launch {
             var queued = false
+            var jpeg: File? = null
             try {
+                val shot = File.createTempFile("luma-capture-", ".jpg", getApplication<Application>().cacheDir).also { jpeg = it }
                 suspendCancellableCoroutine { continuation ->
-                    engine.capture(file, captureExecutor, raw = true) { result ->
+                    engine.capture(file, captureExecutor, raw = true, keptJpeg = shot) { result ->
                         if (continuation.isActive) result.fold({ continuation.resume(Unit) }, { continuation.resumeWithException(it) })
                     }
                 }
                 _state.update { it.copy(captureFeedback = it.captureFeedback.capturedPhoto(requestId)) }
+                // A save that fails here leaves the DNG to the queue, so the photo is never lost.
+                val filmed = if (shot.length() == 0L) null else withContext(Dispatchers.IO) {
+                    runCatching { PhotoStorage.processAndSave(getApplication(), shot, snapshot.filter, SaveTarget.CAMERA, time = time,
+                        aspect = snapshot.photoAspect, dngOriginal = file) }.getOrNull()
+                }
+                if (filmed != null) {
+                    file.delete()
+                    val thumb = loadMediaThumbnail(filmed)
+                    _state.update { it.copy(savedUri = filmed, thumbnail = thumb, savedMime = "image/jpeg",
+                        captureFeedback = it.captureFeedback.savedPhoto(requestId)) }
+                    return@launch
+                }
                 withContext(Dispatchers.IO) { rawQueue.enqueue(RawJobs.snapshot(snapshot, time)) }
                 queued = true
                 engine.previewFrame { frame ->
@@ -383,6 +399,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { message(e.message ?: "拍照失敗") }
             finally {
+                jpeg?.delete()
                 if (!queued) file.delete()
                 _state.update {
                     if (it.captureFeedback.requestId == requestId) it.copy(busy = false, captureFeedback = it.captureFeedback.failedPhoto(requestId)) else it
