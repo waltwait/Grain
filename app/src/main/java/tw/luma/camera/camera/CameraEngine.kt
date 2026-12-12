@@ -439,8 +439,12 @@ class CameraEngine(
 
     fun stopVideo() { recording?.stop() }
 
-    /** [raw] asks for a DNG in [file]; otherwise [file] gets the JPEG, also from a camera bound for RAW. */
-    fun capture(file: File, executor: Executor, raw: Boolean = false, callback: (Result<ActualCapture>) -> Unit) {
+    /**
+     * [raw] asks for a DNG in [file]; otherwise [file] gets the JPEG, also from a camera bound for RAW. With [keptJpeg] a
+     * RAW capture also keeps the JPEG taken with it there and reports once that JPEG is in or given up on; [keptJpeg] is
+     * then empty or gone if it never came.
+     */
+    fun capture(file: File, executor: Executor, raw: Boolean = false, keptJpeg: File? = null, callback: (Result<ActualCapture>) -> Unit) {
         if (photoFromFrame) {
             if (raw) callback(Result.failure(IllegalStateException("RAW 尚未就緒，請再拍一次"))) else captureFrame(file, executor, callback)
             return
@@ -452,11 +456,27 @@ class CameraEngine(
         val output = ImageCapture.OutputFileOptions.Builder(file).build()
         if (capture.outputFormat == ImageCapture.OUTPUT_FORMAT_RAW_JPEG) {
             // Bound for RAW, CameraX writes a DNG and a JPEG together and reports each file as it is written. The one
-            // not asked for goes to the cache and is deleted: the JPEG for a RAW photo, the DNG for a zoomed one.
-            val spare = runCatching { File.createTempFile("capture-", if (raw) ".jpg" else ".dng", context.cacheDir) }
-                .getOrElse { callback(Result.failure(it)); return }
+            // not asked for goes to the cache and is deleted: the DNG for a zoomed photo, and the JPEG for a RAW one
+            // unless [keptJpeg] keeps it to film the photo from.
+            val keepJpeg = raw && keptJpeg != null
+            val spare = if (raw && keptJpeg != null) keptJpeg
+                else runCatching { File.createTempFile("capture-", if (raw) ".jpg" else ".dng", context.cacheDir) }
+                    .getOrElse { callback(Result.failure(it)); return }
             val (dng, jpeg) = if (raw) file to spare else spare to file
             val pair = PairedCapture<ImageCaptureException>(if (raw) android.graphics.ImageFormat.RAW_SENSOR else android.graphics.ImageFormat.JPEG)
+            val wait = RawJpegWait()
+            lateinit var jpegTimeout: Runnable
+            fun report() {
+                delays.removeCallbacks(jpegTimeout)
+                pendingCaptureTimeouts.remove(jpegTimeout)
+                if (!wait.keepsJpeg()) spare.delete()
+                callback(Result.success(latest))
+            }
+            // The JPEG lands within moments of the DNG; one that has not after a while is left to the DNG.
+            jpegTimeout = Runnable {
+                pendingCaptureTimeouts.remove(jpegTimeout)
+                if (wait.jpegLost()) report()
+            }
             lateinit var timeout: Runnable
             timeout = Runnable {
                 pendingCaptureTimeouts.remove(timeout)
@@ -475,8 +495,15 @@ class CameraEngine(
                 object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                         when (val action = pair.saved(result.imageFormat)) {
-                            PairedCapture.Action.Succeeded -> { cancelTimeout(); callback(Result.success(latest)) }
-                            PairedCapture.Action.DeleteSpare -> spare.delete()
+                            PairedCapture.Action.Succeeded -> {
+                                cancelTimeout()
+                                if (!keepJpeg) callback(Result.success(latest))
+                                else if (wait.dngSaved()) report()
+                                else { pendingCaptureTimeouts.add(jpegTimeout); delays.postDelayed(jpegTimeout, 3_000L) }
+                            }
+                            // The JPEG of a RAW capture, arriving before or after its DNG.
+                            PairedCapture.Action.DeleteSpare ->
+                                if (!keepJpeg) spare.delete() else if (wait.jpegSaved()) report() else if (!wait.keepsJpeg()) spare.delete()
                             PairedCapture.Action.DiscardWanted -> file.delete()
                             is PairedCapture.Action.Failed -> {
                                 cancelTimeout(); spare.delete(); file.delete()
@@ -490,7 +517,9 @@ class CameraEngine(
                             exception.imageCaptureError == ImageCapture.ERROR_UNKNOWN
                         when (val action = pair.failed(exception, perFile)) {
                             PairedCapture.Action.WaitForSecond -> {
+                                // If this was the JPEG, a RAW photo is developed from its DNG when that arrives.
                                 spare.delete()
+                                if (keepJpeg) wait.jpegLost()
                                 pendingCaptureTimeouts.add(timeout)
                                 delays.postDelayed(timeout, 5_000L)
                             }
@@ -498,7 +527,8 @@ class CameraEngine(
                                 cancelTimeout(); spare.delete(); file.delete()
                                 callback(Result.failure(action.error))
                             }
-                            PairedCapture.Action.DeleteSpare -> spare.delete()
+                            // An error after the DNG was saved is the JPEG's.
+                            PairedCapture.Action.DeleteSpare -> { spare.delete(); if (keepJpeg && wait.jpegLost()) report() }
                             PairedCapture.Action.Succeeded, PairedCapture.Action.DiscardWanted, PairedCapture.Action.Ignore -> Unit
                         }
                     }
