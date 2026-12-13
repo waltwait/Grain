@@ -28,6 +28,7 @@ import tw.luma.camera.camera.CameraEngine
 import tw.luma.camera.camera.CaptureSettings
 import tw.luma.camera.camera.FrameAspect
 import tw.luma.camera.camera.OriginalMode
+import tw.luma.camera.camera.RawZoomRule
 import tw.luma.camera.camera.WhiteBalanceControls
 import tw.luma.camera.gl.FilterSettings
 import tw.luma.camera.lut.CubeLut
@@ -42,6 +43,7 @@ import tw.luma.camera.gallery.MediaRow
 import tw.luma.camera.storage.PhotoStorage
 import tw.luma.camera.storage.SaveTarget
 import tw.luma.camera.storage.ImageFormat
+import tw.luma.camera.raw.DngCrop
 import tw.luma.camera.raw.RawJobs
 import tw.luma.camera.raw.RawQueue
 import tw.luma.camera.raw.RawQueueHost
@@ -111,7 +113,7 @@ data class CameraUiState(
     val dualWanted get() = if (mode == CaptureMode.VIDEO) dual else dualPhoto
     val saveOriginal get() = originalMode != OriginalMode.OFF
     /** The next photo is developed from RAW. */
-    val rawShot get() = tw.luma.camera.camera.rawShot(originalMode, rawSupported, dualAvailable && dualWanted, mode == CaptureMode.PHOTO, capture.zoom)
+    val rawShot get() = tw.luma.camera.camera.rawShot(originalMode, rawSupported, dualAvailable && dualWanted, mode == CaptureMode.PHOTO)
     val liveControlsEnabled get() = ready && !busy && recordingStatus != RecordingStatus.STARTING && recordingStatus != RecordingStatus.STOPPING
 }
 
@@ -378,6 +380,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 _state.update { it.copy(captureFeedback = it.captureFeedback.capturedPhoto(requestId)) }
+                // The RAW is the lens's whole frame; the digital zoom past that lens becomes the DNG's crop, so editors
+                // open it framed like the JPEG. A crop that cannot be written leaves the DNG whole.
+                val lenses = snapshot.capabilities.lenses
+                val crop = RawZoomRule.crop(snapshot.capture.zoom, lenses.values, snapshot.capabilities.multiLens,
+                    engine.activeLens?.let(lenses::get))
+                if (crop > 1.01f) withContext(Dispatchers.IO) { runCatching { DngCrop.zoom(file, crop) } }
                 // A save that fails here leaves the DNG to the queue, so the photo is never lost.
                 val filmed = if (shot.length() == 0L) null else withContext(Dispatchers.IO) {
                     runCatching { PhotoStorage.processAndSave(getApplication(), shot, snapshot.filter, SaveTarget.CAMERA, time = time,

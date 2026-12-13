@@ -32,6 +32,9 @@ data class DngSpec(
     val iso: Int = 100,
     val baselineExposure: Double = 0.0,
     val noiseProfile: DoubleArray? = null,
+    /** DefaultCropOrigin x, y and DefaultCropSize width, height, as LONGs like DngCreator writes them (SHORTs with [shortCrop]). */
+    val defaultCrop: IntArray? = null,
+    val shortCrop: Boolean = false,
 )
 
 /** Writes the uncompressed 16-bit CFA DNG layout CameraX produces, small enough for unit tests. */
@@ -89,6 +92,11 @@ object DngTestWriter {
             Entry(50717, LONG, 1, longs(spec.white.toLong())),
         )
         spec.noiseProfile?.let { raw += Entry(51041, DOUBLE, it.size, doubles(it)) }
+        spec.defaultCrop?.let { c ->
+            fun two(a: Int, b: Int) = if (spec.shortCrop) Entry(0, SHORT, 2, shorts(a, b)) else Entry(0, LONG, 2, longs(a.toLong(), b.toLong()))
+            two(c[0], c[1]).let { raw += Entry(50719, it.type, 2, it.data) }
+            two(c[2], c[3]).let { raw += Entry(50720, it.type, 2, it.data) }
+        }
         spec.warp?.let { w ->
             // Opcode lists are big-endian whatever the file's byte order.
             val body = ByteBuffer.allocate(4 + 8 * 8).order(ByteOrder.BIG_ENDIAN).apply { putInt(1); w.forEach { putDouble(it) } }.array()

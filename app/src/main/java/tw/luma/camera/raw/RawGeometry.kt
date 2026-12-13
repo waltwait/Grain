@@ -1,7 +1,11 @@
 package tw.luma.camera.raw
 
+import tw.luma.camera.camera.FrameAspect
+import tw.luma.camera.camera.PhotoCrop
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Where each upright output pixel comes from in the stored sensor image. */
 object RawGeometry {
@@ -19,6 +23,33 @@ object RawGeometry {
         7 -> floatArrayOf(0f, -1f, 1f, -1f, 0f, 1f, 0f, 0f, 1f)
         8 -> floatArrayOf(0f, -1f, 1f, 1f, 0f, 0f, 0f, 0f, 1f)
         else -> floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+    }
+
+    /**
+     * A rectangle of the stored image (left, top, right, bottom as fractions) as the same rectangle of the upright
+     * picture. The turns and flips of [uprightToStored] keep rectangles whole, and their inverse is their transpose.
+     */
+    fun uprightRect(stored: FloatArray, orientation: Int): FloatArray {
+        val m = uprightToStored(orientation)
+        fun x(sx: Float, sy: Float) = m[0] * (sx - m[2]) + m[3] * (sy - m[5])
+        fun y(sx: Float, sy: Float) = m[1] * (sx - m[2]) + m[4] * (sy - m[5])
+        val (x0, y0) = x(stored[0], stored[1]) to y(stored[0], stored[1])
+        val (x1, y1) = x(stored[2], stored[3]) to y(stored[2], stored[3])
+        return floatArrayOf(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    }
+
+    /**
+     * The part of a [width] × [height] upright development that is the photo: the DNG's DefaultCrop [crop] (stored
+     * fractions, [DngRaw.crop]; null keeps everything), then [aspect] from its middle.
+     */
+    fun frameCrop(crop: FloatArray?, orientation: Int, aspect: FrameAspect?, width: Int, height: Int): PhotoCrop {
+        val area = crop?.let { uprightRect(it, orientation) }
+        val left = area?.let { (it[0] * width).roundToInt().coerceIn(0, width - 1) } ?: 0
+        val top = area?.let { (it[1] * height).roundToInt().coerceIn(0, height - 1) } ?: 0
+        val right = area?.let { (it[2] * width).roundToInt().coerceIn(left + 1, width) } ?: width
+        val bottom = area?.let { (it[3] * height).roundToInt().coerceIn(top + 1, height) } ?: height
+        val inner = aspect?.centerCrop(right - left, bottom - top) ?: PhotoCrop(0, 0, right - left, bottom - top)
+        return inner.copy(left = left + inner.left, top = top + inner.top)
     }
 
     /**
