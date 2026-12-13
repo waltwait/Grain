@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "packageName": "tw.luma.camera",
-  "versionName": "0.8.6",
-  "versionCode": 68,
+  "versionName": "0.8.7",
+  "versionCode": 69,
   "minSdk": 29,
   "channel": "personal-fuji",
   "bundledFujiCount": 10,
-  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.6/Grain-0.8.6-personal-fuji.apk",
+  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.7/Grain-0.8.7-personal-fuji.apk",
   "apkSize": 15497624,
-  "apkSha256": "78668ba2f479bfe9bc1fa86e09472207774a0e478a76c80b1080173a9637fba9",
+  "apkSha256": "40bd76db606cf3804dcd2352f98c15ba3b9dd1a062919c6efa9236feeef871fc",
   "signingCertificateSha256": "e6c756c9525fbdad8035a1beb79eed96eb53243e9b537e3be94ab46c0c1217c8",
-  "notes": "- 修正拍 RAW 時成品比取景畫面暗、顏色比較淡：RAW 的成品 JPG 現在用相機同時拍下的那張照片套底片，跟拍照時畫面上看到的一樣；`_original.dng` 照樣存下，在編輯器調白平衡、亮暗部時才從 DNG 重新顯影。\n- 拍 RAW 不必再等背景顯影，按下快門後成品馬上出現在相簿。"
+  "notes": "- 開 RAW 時每個倍率都存 RAW：.6×、2×、3×、10× 拍照也會留下 `_original.dng`，成品 JPG 照樣套底片。\n- 放大拍的 DNG 在 Lightroom 或 Grain 編輯器打開時就是放大後的範圍；鏡頭拍到的整個畫面仍留在檔案裡。"
 }
