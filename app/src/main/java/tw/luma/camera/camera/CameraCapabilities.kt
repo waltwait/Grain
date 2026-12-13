@@ -28,6 +28,13 @@ data class CameraCapabilities(
     val aeLock: Boolean = false,
     val manualWhiteBalance: Boolean = false,
     val sensorColorCalibration: SensorColorCalibration? = null,
+    /**
+     * Each physical lens's zoom against the main one (about .6, 1 and 3 on the S24), by its Camera2 id; empty for a
+     * single lens or lenses whose numbers do not add up.
+     */
+    val lenses: Map<String, Float> = emptyMap(),
+    /** The camera switches between several physical lenses as it zooms. */
+    val multiLens: Boolean = false,
 ) {
     val adjustableAperture get() = manualSensor && apertures.size > 1
     val hasEv get() = exposureRange.lower != exposureRange.upper
@@ -70,13 +77,25 @@ data class CameraCapabilities(
             val calibration = first?.let { SensorColorCalibration(it, illuminant(get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)),
                 second, illuminant(get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt())) }
             val exposure = info.exposureState
+            // A lens's field of view follows its shortest focal length over its sensor's diagonal.
+            fun view(c: CameraCharacteristics): Double? {
+                val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull()?.toDouble() ?: return null
+                val size = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
+                return (focal / kotlin.math.hypot(size.width.toDouble(), size.height.toDouble())).takeIf { it > 0 }
+            }
+            val physical = characteristics.physicalCameraIds
+            val lenses = view(characteristics)?.let { main ->
+                RawZoomRule.normalize(physical.mapNotNull { id ->
+                    runCatching { view(manager.getCameraCharacteristics(id)) }.getOrNull()?.let { id to (it / main).toFloat() }
+                }.toMap())
+            }.orEmpty()
             return CameraCapabilities(camera.cameraId, sensor,
                 get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE), get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE),
                 get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: 0,
                 if (CaptureRequest.LENS_APERTURE in requestKeys) get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.toList().orEmpty() else emptyList(),
                 allWb.filter { it.mode in modes }, get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true, cct,
                 exposure.exposureCompensationRange, exposure.exposureCompensationStep.toFloat(), get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true,
-                manualWb, calibration)
+                manualWb, calibration, lenses, physical.size > 1)
         }
     }
 }

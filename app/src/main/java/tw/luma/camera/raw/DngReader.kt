@@ -52,10 +52,12 @@ class DngRaw(
     val warp: WarpRectilinear?,
     /** Direct, native order, row-major, unsigned 16-bit. */
     val pixels: ShortBuffer,
+    /** The DefaultCrop as left, top, right, bottom fractions of the stored image; null shows all of it. */
+    val crop: FloatArray? = null,
 ) {
     /** The same photo without its sensor values, for keeping once they are on the GPU. */
     fun withoutPixels() = DngRaw(width, height, cfa, blackLevel, whiteLevel, color, baselineExposure, noiseProfile, orientation, iso,
-        warp, ByteBuffer.allocateDirect(0).asShortBuffer())
+        warp, ByteBuffer.allocateDirect(0).asShortBuffer(), crop)
 }
 
 class UnsupportedDngException(message: String) : IOException(message)
@@ -176,6 +178,13 @@ object DngReader {
         val exif = numbers(ifd0.tags[34665])?.firstOrNull()?.let { runCatching { ifdAt(it.toInt()) }.getOrNull() }
         val iso = numbers(tag(34855) ?: exif?.tags?.get(34855))?.firstOrNull()?.toInt()
         val warp = bytes(tag(51022))?.let { warpOf(it) }
+        // DefaultCrop origin and size, from the ActiveArea corner; a zoomed RAW's is its zoomed middle (DngCrop).
+        val cropOrigin = numbers(tag(50719))?.takeIf { it.size == 2 }
+        val cropSize = numbers(tag(50720))?.takeIf { it.size == 2 && it[0] > 0 && it[1] > 0 }
+        val crop = if (cropOrigin == null || cropSize == null) null else floatArrayOf(
+            (cropOrigin[0] / width).toFloat(), (cropOrigin[1] / height).toFloat(),
+            ((cropOrigin[0] + cropSize[0]) / width).toFloat(), ((cropOrigin[1] + cropSize[1]) / height).toFloat(),
+        ).map { it.coerceIn(0f, 1f) }.toFloatArray().takeIf { it[2] > it[0] && it[3] > it[1] }
 
         if (!loadPixels) return null
         val strips = numbers(raw.tags[273]) ?: throw UnsupportedDngException("no image data")
@@ -197,7 +206,7 @@ object DngReader {
             baselineExposure = numbers(tag(50730))?.firstOrNull() ?: 0.0,
             noiseProfile = numbers(tag(51041)),
             orientation = numbers(ifd0.tags[274] ?: raw.tags[274])?.firstOrNull()?.toInt() ?: 1,
-            iso = iso, warp = warp, pixels = pixels)
+            iso = iso, warp = warp, pixels = pixels, crop = crop)
     }
 
     /** Opcode lists are always big-endian. Only WarpRectilinear (id 1) is read; other opcodes are skipped by their length. */

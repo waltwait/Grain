@@ -93,7 +93,7 @@ internal class RawEditSession private constructor(
         }
         developed = options
         val output = developer.color(requireNotNull(denoised), raw, t, maxPixels)
-        return output to (aspect?.centerCrop(output.width, output.height) ?: PhotoCrop(0, 0, output.width, output.height))
+        return output to RawGeometry.frameCrop(raw.crop, raw.orientation, aspect, output.width, output.height)
     }
 
     private fun read(output: RawDeveloper.Output, crop: PhotoCrop): LinearPixels {

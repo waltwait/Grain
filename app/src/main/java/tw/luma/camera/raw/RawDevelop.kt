@@ -3,7 +3,6 @@ package tw.luma.camera.raw
 import android.graphics.Bitmap
 import android.opengl.GLES30
 import tw.luma.camera.camera.FrameAspect
-import tw.luma.camera.camera.PhotoCrop
 import tw.luma.camera.gl.EglCore
 import tw.luma.camera.gl.FilterSettings
 import tw.luma.camera.gl.LutRenderer
@@ -27,7 +26,7 @@ class RawDeveloped(val bitmap: Bitmap, val kelvin: Int, val denoise: Int)
 
 /** Develops a Grain DNG file. Each call makes its own GL context and blocks the calling (IO) thread. */
 object RawDevelop {
-    /** Full resolution, upright, cropped to [aspect] from the middle, filmed with [filter]. */
+    /** Full resolution, upright, cropped to the DNG's own frame and then [aspect] from the middle, filmed with [filter]. */
     fun render(dng: File, filter: FilterSettings, aspect: FrameAspect?, options: RawOptions): RawDeveloped {
         var raw = grainTrace("Grain.raw.read") { DngReader.read(dng) }
         val transform = RawColor.transform(raw.color, RawColor.neutral(raw.color, options.kelvin, options.tint))
@@ -37,7 +36,7 @@ object RawDevelop {
                 val output = developer.develop(raw, transform, denoise)
                 raw = raw.withoutPixels()
                 try {
-                    val crop = aspect?.centerCrop(output.width, output.height) ?: PhotoCrop(0, 0, output.width, output.height)
+                    val crop = RawGeometry.frameCrop(raw.crop, raw.orientation, aspect, output.width, output.height)
                     LutRenderer(false).use { grainTrace("Grain.raw.film") { it.renderTiles(output.texture, output.width, output.height, crop, filter, linear = true) } }
                 } finally { GLES30.glDeleteTextures(1, intArrayOf(output.texture), 0) }
             }
@@ -60,7 +59,7 @@ object RawDevelop {
                 val output = developer.develop(raw, transform, denoise, binned = true, maxPixels = maxPixels)
                 raw = raw.withoutPixels()
                 try {
-                    val crop = aspect?.centerCrop(output.width, output.height) ?: PhotoCrop(0, 0, output.width, output.height)
+                    val crop = RawGeometry.frameCrop(raw.crop, raw.orientation, aspect, output.width, output.height)
                     val linear = LinearPixels(crop.width, crop.height, developer.readLinear(output, crop))
                     val base = LutRenderer(false).use {
                         it.renderTiles(output.texture, output.width, output.height, crop, FilterSettings(), linear = true)
@@ -85,7 +84,7 @@ object RawDevelop {
                 val output = developer.develop(raw, transform, denoise, binned = true, maxPixels = maxPixels)
                 raw = raw.withoutPixels()
                 try {
-                    val crop = aspect?.centerCrop(output.width, output.height) ?: PhotoCrop(0, 0, output.width, output.height)
+                    val crop = RawGeometry.frameCrop(raw.crop, raw.orientation, aspect, output.width, output.height)
                     LutRenderer(false).use {
                         it.renderTiles(output.texture, output.width, output.height, crop, FilterSettings(), linear = true)
                     }

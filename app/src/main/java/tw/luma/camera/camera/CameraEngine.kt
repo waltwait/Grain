@@ -108,6 +108,9 @@ class CameraEngine(
     private var wbWaitWarned = false
     private var hasAppliedSettings = false
     @Volatile private var latest = ActualCapture()
+    /** The physical lens the camera last reported filming with, for placing a RAW's frame; null when it names none. */
+    @Volatile var activeLens: String? = null
+        private set
     var applying: Boolean = false
         private set
 
@@ -127,6 +130,7 @@ class CameraEngine(
         waitingForWhiteBalance = false
         hasAppliedSettings = false
         lastResultAt = 0L
+        activeLens = null
         dualMainId = null
         photoFromFrame = false
         frontArea = null
@@ -156,6 +160,7 @@ class CameraEngine(
                     Camera2Interop.Extender(builder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                             dualMainId?.let { only -> if (runCatching { session.device.id }.getOrNull() != only) return }
+                            activeLens = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastResultAt <= 300) return
                             lastResultAt = now
