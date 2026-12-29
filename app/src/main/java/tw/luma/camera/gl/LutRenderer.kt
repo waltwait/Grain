@@ -328,6 +328,35 @@ class LutRenderer(private val external: Boolean) : AutoCloseable {
         finally { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glDeleteFramebuffers(1, fb, 0); GLES30.glDeleteTextures(1, intArrayOf(output), 0) }
     }
 
+    /** Renders [crop] of [input] ([inputWidth] × [inputHeight]) scaled to [width] × [height] into a bitmap. */
+    fun renderScaled(input: Int, inputWidth: Int, inputHeight: Int, crop: PhotoCrop, width: Int, height: Int,
+        settings: FilterSettings, linear: Boolean): Bitmap {
+        val max = IntArray(1); GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, max, 0)
+        require(width > 0 && height > 0 && inputWidth > 0 && inputHeight > 0 && crop.width > 0 && crop.height > 0 &&
+            width <= max[0] && height <= max[0]) { "GPU 無法處理圖片" }
+        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val readback = RgbaReadback(width * height)
+        val output = texture(GLES30.GL_TEXTURE_2D)
+        val fb = IntArray(1); GLES30.glGenFramebuffers(1, fb, 0)
+        val transform = FloatArray(16)
+        try {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, output)
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, width, height, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fb[0])
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, output, 0)
+            check(GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE)
+            Matrix.setIdentityM(transform, 0)
+            transform[0] = crop.width.toFloat() / inputWidth; transform[5] = crop.height.toFloat() / inputHeight
+            transform[12] = crop.left.toFloat() / inputWidth; transform[13] = crop.top.toFloat() / inputHeight
+            draw(input, width, height, settings, transform, linear = linear)
+            readback.pixels.clear()
+            GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, readback.pixels)
+            result.setPixels(readback.decode(width * height), 0, width, 0, 0, width, height)
+            return result
+        } catch (e: Throwable) { result.recycle(); throw e }
+        finally { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glDeleteFramebuffers(1, fb, 0); GLES30.glDeleteTextures(1, intArrayOf(output), 0) }
+    }
+
     override fun close() { GLES30.glDeleteTextures(1, intArrayOf(lutTexture), 0); GLES30.glDeleteProgram(program) }
 
     companion object {

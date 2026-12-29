@@ -13,6 +13,7 @@ import tw.luma.camera.camera.FrameAspect
 import tw.luma.camera.gl.FilterSettings
 import tw.luma.camera.gl.LutRenderer
 import tw.luma.camera.performance.grainTrace
+import tw.luma.camera.raw.DngPreview
 import tw.luma.camera.raw.RawDevelop
 import tw.luma.camera.raw.RawOptions
 import java.io.File
@@ -67,6 +68,7 @@ object PhotoStorage {
             val matrix = Matrix().apply { if (exif.isFlipped) postScale(-1f, 1f); postRotate(rotation.toFloat()) }
             oriented = if (rotation != 0 || exif.isFlipped) Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true) else decoded
             if (oriented !== decoded) decoded.recycle()
+            if (dngOriginal != null) grainTrace("Grain.raw.preview") { runCatching { DngPreview.embedFromUpright(dngOriginal, oriented) } }
             val crop = aspect?.centerCrop(oriented.width, oriented.height)
             if (crop != null && (crop.width != oriented.width || crop.height != oriented.height)) {
                 val cut = Bitmap.createBitmap(oriented, crop.left, crop.top, crop.width, crop.height)
@@ -87,14 +89,19 @@ object PhotoStorage {
 
     private fun saveRaw(context: Context, source: File, filter: FilterSettings, target: SaveTarget, saveOriginal: Boolean,
         time: String, index: Int, aspect: FrameAspect?, raw: RawOptions): Uri {
-        val developed = grainTrace("Grain.raw.develop") { RawDevelop.render(source, filter, aspect, raw) }
+        val needPreview = saveOriginal && !DngPreview.hasPreview(source)
+        val developed = grainTrace("Grain.raw.develop") { RawDevelop.render(source, filter, aspect, raw, includePreview = needPreview) }
         val encoded = File.createTempFile("luma-output-", ".jpg", context.cacheDir)
         try {
+            if (needPreview && developed.preview != null) {
+                grainTrace("Grain.raw.preview") { runCatching { DngPreview.embedFromUpright(source, developed.preview) } }
+            }
             writeJpeg(developed.bitmap, encoded, ExifInterface(source), PhotoComment.raw(filter, developed.kelvin, raw.tint, developed.denoise,
                 edited = target == SaveTarget.EDIT))
             return publish(context, encoded, target, time, index, if (saveOriginal) source else null, ImageFormat.DNG)
         } finally {
             encoded.delete()
+            developed.preview?.recycle()
             developed.bitmap.recycle()
         }
     }
