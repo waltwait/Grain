@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "packageName": "tw.luma.camera",
-  "versionName": "0.8.7",
-  "versionCode": 69,
+  "versionName": "0.8.8",
+  "versionCode": 70,
   "minSdk": 29,
   "channel": "personal-fuji",
   "bundledFujiCount": 10,
-  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.7/Grain-0.8.7-personal-fuji.apk",
+  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.8/Grain-0.8.8-personal-fuji.apk",
   "apkSize": 15497624,
-  "apkSha256": "40bd76db606cf3804dcd2352f98c15ba3b9dd1a062919c6efa9236feeef871fc",
+  "apkSha256": "82f0723619aebbd67221b20dcafabbb23ffbcfd717595557195e57a78a08422d",
   "signingCertificateSha256": "e6c756c9525fbdad8035a1beb79eed96eb53243e9b537e3be94ab46c0c1217c8",
-  "notes": "- 開 RAW 時每個倍率都存 RAW：.6×、2×、3×、10× 拍照也會留下 `_original.dng`，成品 JPG 照樣套底片。\n- 放大拍的 DNG 在 Lightroom 或 Grain 編輯器打開時就是放大後的範圍；鏡頭拍到的整個畫面仍留在檔案裡。"
+  "notes": "- 修正 RAW 原檔（`_original.dng`）在 Android 照片選擇器、Google 相簿與系統相簿中縮圖方向錯誤或橫倒的問題：新拍下的 DNG 會內嵌預覽圖，與直拍／橫拍的成品 JPG 方向一致，同時保留完整原始 RAW 畫素與數位變焦裁切範圍。"
 }
