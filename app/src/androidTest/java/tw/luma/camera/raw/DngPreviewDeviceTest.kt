@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Paint
+import android.media.ThumbnailUtils
+import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -33,6 +35,7 @@ class DngPreviewDeviceTest {
             val file = File.createTempFile("preview-$orientation-", ".dng", dir)
             val upright = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             var decoded: Bitmap? = null
+            var thumb: Bitmap? = null
             try {
                 DngTestWriter.write(
                     file,
@@ -64,7 +67,15 @@ class DngPreviewDeviceTest {
                 val bottom = decoded.getPixel(w / 2, h * 3 / 4)
                 assertTrue("orientation $orientation top red=$top", Color.red(top) > 200 && Color.blue(top) < 50)
                 assertTrue("orientation $orientation bottom blue=$bottom", Color.blue(bottom) > 200 && Color.red(bottom) < 50)
+
+                thumb = ThumbnailUtils.createImageThumbnail(file, Size(160, 160), null)
+                assertEquals("orientation $orientation thumb portrait=${h > w}", h > w, thumb.height > thumb.width)
+                val thumbTop = thumb.getPixel(thumb.width / 2, thumb.height / 4)
+                val thumbBottom = thumb.getPixel(thumb.width / 2, thumb.height * 3 / 4)
+                assertTrue("orientation $orientation thumb top red=$thumbTop", Color.red(thumbTop) > 200 && Color.blue(thumbTop) < 50)
+                assertTrue("orientation $orientation thumb bottom blue=$thumbBottom", Color.blue(thumbBottom) > 200 && Color.red(thumbBottom) < 50)
             } finally {
+                thumb?.recycle()
                 decoded?.recycle()
                 upright.recycle()
                 file.delete()

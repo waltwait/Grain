@@ -18,12 +18,19 @@ class DngPreviewTest {
 
     private val pixels = IntArray(8 * 6) { 64 + (it * 37) % 900 }
 
-    private fun baselineJpeg(width: Int, height: Int, subH: Int = 2, subV: Int = 2, marker: Int = 0xC0): ByteArray {
+    private fun baselineJpeg(
+        width: Int,
+        height: Int,
+        subH: Int = 2,
+        subV: Int = 2,
+        marker: Int = 0xC0,
+        includeApp0: Boolean = true,
+    ): ByteArray {
         val out = ByteArrayOutputStream()
         // SOI
         out.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
-        // APP0 JFIF segment
-        out.write(byteArrayOf(0xFF.toByte(), 0xE0.toByte(), 0x00, 0x04, 0x01, 0x02))
+        // Optional APP0 JFIF segment
+        if (includeApp0) out.write(byteArrayOf(0xFF.toByte(), 0xE0.toByte(), 0x00, 0x04, 0x01, 0x02))
         // SOFn segment: length 17 (2 + 1 + 2 + 2 + 1 + 3*3)
         out.write(byteArrayOf(0xFF.toByte(), marker.toByte(), 0x00, 17, 8))
         out.write(byteArrayOf(((height ushr 8) and 0xFF).toByte(), (height and 0xFF).toByte()))
@@ -234,5 +241,52 @@ class DngPreviewTest {
         assertEquals(768 to 1024, DngPreview.previewSize(3060, 4080))
         assertEquals(1024 to 1024, DngPreview.previewSize(3000, 3000))
         assertEquals(400 to 300, DngPreview.previewSize(400, 300))
+    }
+
+    @Test fun withExifOrientationInsertsMinimalApp1ForAllOrientations() {
+        for (includeApp0 in listOf(true, false)) {
+            val base = baselineJpeg(1024, 768, subH = 2, subV = 1, includeApp0 = includeApp0)
+            val expectedInsert = if (includeApp0) 8 else 2
+            for (orientation in 1..8) {
+                val label = "app0=$includeApp0 orientation=$orientation"
+                val tagged = DngPreview.withExifOrientation(base, orientation)
+                assertEquals(label, base.size + 36, tagged.size)
+                assertEquals(label, 0xFF, tagged[0].toInt() and 0xFF)
+                assertEquals(label, 0xD8, tagged[1].toInt() and 0xFF)
+                if (includeApp0) {
+                    assertArrayEquals(label, base.copyOfRange(2, 8), tagged.copyOfRange(2, 8))
+                }
+                val app1 = tagged.copyOfRange(expectedInsert, expectedInsert + 36)
+                val buf = ByteBuffer.wrap(app1).order(ByteOrder.BIG_ENDIAN)
+                assertEquals(label, 0xFFE1, buf.getShort(0).toInt() and 0xFFFF)
+                assertEquals(label, 34, buf.getShort(2).toInt() and 0xFFFF)
+                assertEquals(label, "Exif\u0000\u0000", String(app1, 4, 6, Charsets.US_ASCII))
+                assertEquals(label, "MM", String(app1, 10, 2, Charsets.US_ASCII))
+                assertEquals(label, 42, buf.getShort(12).toInt() and 0xFFFF)
+                assertEquals(label, 8, buf.getInt(14))
+                assertEquals(label, 1, buf.getShort(18).toInt() and 0xFFFF)
+                assertEquals(label, 274, buf.getShort(20).toInt() and 0xFFFF)
+                assertEquals(label, 3, buf.getShort(22).toInt() and 0xFFFF)
+                assertEquals(label, 1, buf.getInt(24))
+                assertEquals(label, orientation, buf.getShort(28).toInt() and 0xFFFF)
+                assertEquals(label, 0, buf.getShort(30).toInt() and 0xFFFF)
+                assertEquals(label, 0, buf.getInt(32))
+                assertEquals(label, DngPreview.JpegInfo(1024, 768, 2, 1), DngPreview.parseJpegInfo(tagged))
+            }
+        }
+
+        val taggedJpeg = DngPreview.withExifOrientation(baselineJpeg(1024, 768), 6)
+        val file = folder.newFile()
+        DngTestWriter.write(file, DngSpec(pixels, orientation = 6, defaultCrop = intArrayOf(0, 0, 8, 6)))
+        assertTrue(DngPreview.embed(file, taggedJpeg))
+        assertTrue(DngPreview.hasPreview(file))
+        assertTrue(DngReader.supports(file))
+        assertArrayEquals(intArrayOf(0, 0, 8, 6), DngCrop.read(file))
+
+        val valid = baselineJpeg(1024, 768)
+        assertArrayEquals(valid, DngPreview.withExifOrientation(valid, 0))
+        assertArrayEquals(valid, DngPreview.withExifOrientation(valid, 9))
+        val invalid = byteArrayOf(1, 2, 3, 4)
+        assertArrayEquals(invalid, DngPreview.withExifOrientation(invalid, 6))
     }
 }

@@ -455,7 +455,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val thumb = loadMediaThumbnail(uri)
             _state.update {
                 if (it.savedUri != null) it
-                else it.copy(savedUri = uri, savedMime = if (latest.video) "video/mp4" else "image/jpeg", thumbnail = thumb)
+                else it.copy(
+                    savedUri = uri,
+                    savedMime = if (latest.video) "video/mp4" else if (latest.name.endsWith(".dng", ignoreCase = true)) ImageFormat.DNG else "image/jpeg",
+                    thumbnail = thumb,
+                )
             }
         }
     }
@@ -465,9 +469,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val app = getApplication<Application>()
         val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
         fun first(collection: Uri, path: String, video: Boolean): MediaRow? = try {
-            app.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED), selection,
+            val projection = if (video) arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED)
+            else arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DISPLAY_NAME)
+            app.contentResolver.query(collection, projection, selection,
                 arrayOf(path, app.packageName), "${MediaStore.MediaColumns.DATE_ADDED} DESC, ${MediaStore.MediaColumns._ID} DESC")
-                ?.use { if (it.moveToFirst()) MediaRow(it.getLong(0), it.getLong(1), video) else null }
+                ?.use { cursor ->
+                    if (video) {
+                        if (cursor.moveToFirst()) MediaRow(cursor.getLong(0), cursor.getLong(1), true) else null
+                    } else {
+                        LatestMedia.firstPhoto(generateSequence {
+                            if (cursor.moveToNext()) MediaRow(cursor.getLong(0), cursor.getLong(1), false, cursor.getString(2).orEmpty()) else null
+                        })
+                    }
+                }
         } catch (_: Exception) { null }
         return LatestMedia.newest(listOfNotNull(
             first(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, SaveTarget.CAMERA.queryPath, false),

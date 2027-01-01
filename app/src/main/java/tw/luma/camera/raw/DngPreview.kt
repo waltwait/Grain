@@ -11,9 +11,10 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Embeds a baseline JPEG preview SubIFD (> 512 px) into a Grain DNG in the DNG's stored sensor orientation so
- * Android's Photo Picker, Google Photos, MediaStore thumbnails, and Samsung Gallery render it upright via
- * `SkRawCodec` + `piex` using IFD0's Orientation tag.
+ * Embeds a baseline JPEG preview SubIFD (> 512 px) into a Grain DNG in the DNG's stored sensor orientation, carrying a
+ * matching minimal APP1 EXIF Orientation tag. DNG-spec readers (Lightroom, DNG SDK, macOS Preview) apply IFD0's
+ * Orientation to the sensor-oriented pixels, shipping AOSP `SkRawCodec` (`SkJpegCodec`) applies the APP1 tag directly,
+ * and newer Skia (after passing `defaultOrigin`) prefers the APP1 tag without double-rotating.
  */
 object DngPreview {
     const val MAX_PREVIEW_EDGE = 1024
@@ -221,8 +222,37 @@ object DngPreview {
     }
 
     /**
+     * Inserts a minimal 36-byte APP1 EXIF segment carrying only IFD0 Orientation ([orientation]) into [jpeg] right
+     * after SOI (or after a leading JFIF APP0 segment if present). Returns [jpeg] unchanged for invalid inputs.
+     */
+    internal fun withExifOrientation(jpeg: ByteArray, orientation: Int): ByteArray {
+        if (orientation !in 1..8 || jpeg.size < 4 ||
+            (jpeg[0].toInt() and 0xFF) != 0xFF || (jpeg[1].toInt() and 0xFF) != 0xD8
+        ) return jpeg
+        var insertAt = 2
+        if (jpeg.size >= 6 && (jpeg[2].toInt() and 0xFF) == 0xFF && (jpeg[3].toInt() and 0xFF) == 0xE0) {
+            val app0Len = u16be(jpeg, 4)
+            if (app0Len >= 2 && 4 + app0Len <= jpeg.size) insertAt = 4 + app0Len
+        }
+        val app1 = byteArrayOf(
+            0xFF.toByte(), 0xE1.toByte(), 0x00, 0x22,
+            'E'.code.toByte(), 'x'.code.toByte(), 'i'.code.toByte(), 'f'.code.toByte(), 0x00, 0x00,
+            'M'.code.toByte(), 'M'.code.toByte(), 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+            0x00, 0x01,
+            0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, orientation.toByte(), 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        )
+        return ByteArray(jpeg.size + app1.size).also { out ->
+            System.arraycopy(jpeg, 0, out, 0, insertAt)
+            System.arraycopy(app1, 0, out, insertAt, app1.size)
+            System.arraycopy(jpeg, insertAt, out, insertAt + app1.size, jpeg.size - insertAt)
+        }
+    }
+
+    /**
      * Scales [upright] to at most [MAX_PREVIEW_EDGE], turns it back into [dng]'s stored sensor orientation, encodes a
-     * clean baseline JPEG (no EXIF APP1), and embeds it as a DNG Preview SubIFD. Never recycles [upright].
+     * baseline JPEG with a matching minimal APP1 EXIF Orientation tag, and embeds it as a DNG Preview SubIFD. Never
+     * recycles [upright].
      */
     fun embedFromUpright(dng: File, upright: Bitmap): Boolean {
         if (hasPreview(dng)) return false
@@ -246,7 +276,7 @@ object DngPreview {
             } else scaled
             val out = ByteArrayOutputStream()
             if (!stored.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) return false
-            embed(dng, out.toByteArray())
+            embed(dng, withExifOrientation(out.toByteArray(), orientation))
         } finally {
             if (stored != null && stored !== scaled && stored !== upright) stored.recycle()
             if (scaled != null && scaled !== upright) scaled.recycle()
