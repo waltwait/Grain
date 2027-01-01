@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "packageName": "tw.luma.camera",
-  "versionName": "0.8.8",
-  "versionCode": 70,
+  "versionName": "0.8.9",
+  "versionCode": 71,
   "minSdk": 29,
   "channel": "personal-fuji",
   "bundledFujiCount": 10,
-  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.8/Grain-0.8.8-personal-fuji.apk",
-  "apkSize": 15497624,
-  "apkSha256": "82f0723619aebbd67221b20dcafabbb23ffbcfd717595557195e57a78a08422d",
+  "apkUrl": "https://github.com/waltwait/Grain/releases/download/v0.8.9/Grain-0.8.9-personal-fuji.apk",
+  "apkSize": 15514008,
+  "apkSha256": "5da06b88a1ef42bf1ea4bceba96739854167421aa9bfedbac82428e36fff46ff",
   "signingCertificateSha256": "e6c756c9525fbdad8035a1beb79eed96eb53243e9b537e3be94ab46c0c1217c8",
-  "notes": "- 修正 RAW 原檔（`_original.dng`）在 Android 照片選擇器、Google 相簿與系統相簿中縮圖方向錯誤或橫倒的問題：新拍下的 DNG 會內嵌預覽圖，與直拍／橫拍的成品 JPG 方向一致，同時保留完整原始 RAW 畫素與數位變焦裁切範圍。"
+  "notes": "- 修正重開 App 時相機左下角預覽縮圖誤撈到 `_original.dng` 或 `_original.jpg`、導致顯示未套濾鏡或歪斜縮圖的問題，現在會顯示最新的成品照片。\n- 修正新拍下的 RAW 原檔（`_original.dng`）在目前 Android 手機（含 S24）照片選擇器與縮圖預覽仍橫倒的問題：內嵌預覽圖補上與 DNG 方向同步的 EXIF 方向資訊，在手機相簿與 Lightroom 等軟體皆能正確直立顯示。"
 }
